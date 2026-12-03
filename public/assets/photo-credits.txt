@@ -1,2 +1,37 @@
-The public source package includes placeholder artwork.
-Add property photos you have permission to use and update this file with credits.
+Photo sources for Rexon Residency, Kattappana
+
+Building exterior at dusk (hero.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Bright guest room (room-bright.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Double room with red wall (room-red.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Guest room with two beds (room-twin.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Double room with patterned wall (gallery-patterned.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Double room with orange wall (gallery-orange.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Double room with purple bedspread (gallery-purple.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Entrance and lights at night (gallery-night.webp)
+Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
+
+Guest room hallway (gallery-hall.webp)
+Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
+
+Guest bathroom (gallery-bath.webp)
+Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
+
+Entrance ramp in daylight (gallery-entrance.webp)
+Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
+
+Single bed by the window (gallery-single.webp)
+Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en

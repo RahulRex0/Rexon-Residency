@@ -16,7 +16,7 @@ npm run dev
 
 For the site and booking APIs together, run `npm run preview`. This builds the app, applies the migrations in `drizzle/` to a local D1 database, and starts Wrangler. Copy `.env.example` to `.dev.vars` and set `ADMIN_USERNAME` and `ADMIN_PASSWORD` to sign in to the local staff dashboard. Use `.env.local` for the optional Next.js build setting `SITE_URL`.
 
-`npm run typecheck` checks the Next.js and Worker source. `npm run build` exports the pages to `out/` and packages the Worker as `dist/server/index.js`. The repository includes stand-in images in `public/assets/`. Replace the WebP files and update `photo-credits.txt` with your property photos and credits.
+`npm run typecheck` checks the Next.js and Worker source. `npm run build` exports the pages to `out/` and packages the Worker as `dist/server/index.js`. The property photos are in `public/assets/`, with sources listed in [photo credits](public/assets/photo-credits.txt).
 
 ## Deployment configuration
 
