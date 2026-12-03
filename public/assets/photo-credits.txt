@@ -1,0 +1,2 @@
+The public source package includes placeholder artwork.
+Add property photos you have permission to use and update this file with credits.

@@ -1,0 +1,35 @@
+{
+  "name": "rexon-residency",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build && npm run typecheck:worker && node worker/build.mjs",
+    "typecheck": "next typegen && tsc --noEmit && npm run typecheck:worker",
+    "typecheck:worker": "tsc --project worker/tsconfig.json",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "preview": "npm run build && npm run db:migrate:local && wrangler dev --local"
+  },
+  "dependencies": {
+    "next": "16.5.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261201.1",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "typescript": "6.0.3",
+    "wrangler": "4.170.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "8.23.0"
+    }
+  }
+}

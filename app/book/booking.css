@@ -1,0 +1,260 @@
+.booking-page {
+  min-block-size: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.booking-main {
+  flex: 1;
+  inline-size: min(65rem, calc(100% - 4.5rem));
+  padding-block: clamp(2.25rem, 5.6vw, 5.2rem) clamp(3.75rem, 8vw, 6.75rem);
+}
+
+.booking-heading {
+  margin-block-end: clamp(1.65rem, 4vw, 2.8rem);
+}
+
+.booking-heading p {
+  margin-block-end: .4rem;
+  color: var(--soft-text);
+  font-size: .875rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+
+.booking-heading h1 {
+  font-size: clamp(3.7rem, 8.4vw, 7rem);
+  letter-spacing: -.023em;
+  line-height: .97;
+}
+
+.booking-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(1.25rem, 3.2vw, 2.4rem);
+}
+
+.booking-card {
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: .8rem;
+}
+
+.booking-form,
+.booking-message {
+  padding: clamp(1.35rem, 3.8vw, 2.45rem);
+}
+
+.booking-message {
+  display: grid;
+  justify-items: start;
+  gap: 1.5rem;
+  max-inline-size: 43rem;
+}
+
+.booking-message h2,
+.booking-form legend,
+.booking-summary h2 {
+  font: 400 clamp(2.25rem, 4.1vw, 3.1rem)/1.04 var(--serif);
+  letter-spacing: -.015em;
+}
+
+.booking-message h2 {
+  margin-block-end: .45rem;
+}
+
+.booking-message p,
+.booking-summary-body > p {
+  color: var(--soft-text);
+}
+
+.booking-form fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.booking-form legend {
+  display: block;
+  inline-size: 100%;
+  margin-block-end: 1.3rem;
+  padding: 0;
+}
+
+.date-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .85rem;
+}
+
+.booking-field {
+  min-inline-size: 0;
+  margin-block-end: .85rem;
+}
+
+.booking-field label {
+  display: block;
+  margin-block-end: .3rem;
+  font-weight: 650;
+}
+
+.booking-field input,
+.booking-field select {
+  min-block-size: 3rem;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: .5rem .7rem;
+  border: 1px solid #9ea99b;
+  border-radius: .4rem;
+  background: #fffdf8;
+  color: var(--ink);
+  font: inherit;
+}
+
+.booking-field select {
+  appearance: none;
+  padding-inline-end: 2.4rem;
+  background-image:
+    linear-gradient(45deg, transparent 51%, var(--ink) 51% 71%, transparent 71%),
+    linear-gradient(-45deg, transparent 51%, var(--ink) 51% 71%, transparent 71%);
+  background-position: calc(100% - 1.2rem) 55%, calc(100% - .86rem) 55%;
+  background-size: .34rem .37rem;
+  background-repeat: no-repeat;
+}
+
+.booking-field input:disabled,
+.booking-field select:disabled {
+  opacity: .72;
+}
+
+.booking-note {
+  color: var(--soft-text);
+  font-size: .9375rem;
+}
+
+.booking-submit {
+  margin-block-start: 1.1rem;
+}
+
+.booking-page button:disabled {
+  opacity: .65;
+  cursor: wait;
+}
+
+.booking-feedback {
+  color: var(--ink);
+  font-size: .9375rem;
+  font-weight: 650;
+}
+
+.booking-feedback:not(:empty) {
+  margin-block-start: .85rem;
+}
+
+.booking-feedback[data-error] {
+  color: #8e3028;
+}
+
+.booking-form .guest-fields {
+  margin-block-start: 1.5rem;
+  padding-block-start: .25rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.booking-form .guest-fields legend {
+  inline-size: auto;
+  margin-block-end: .9rem;
+  padding-inline-end: .7rem;
+}
+
+.booking-summary {
+  overflow: hidden;
+}
+
+.booking-room-photo {
+  aspect-ratio: 1.9;
+  background: #e5decc;
+}
+
+.booking-room-photo img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  object-position: center 60%;
+}
+
+.booking-summary-body {
+  padding: clamp(1.3rem, 3vw, 2.1rem);
+}
+
+.booking-summary-body > p {
+  margin-block-start: .35rem;
+}
+
+.booking-breakdown {
+  margin-block: 1.1rem 0;
+}
+
+.booking-breakdown > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: .55rem;
+  border-block-start: 1px solid var(--line);
+}
+
+.booking-breakdown dd {
+  min-inline-size: 0;
+  margin: 0;
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.booking-total {
+  font-weight: 700;
+}
+
+.booking-status-details {
+  inline-size: 100%;
+  margin: 0;
+}
+
+.booking-status-details dt {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 740px) {
+  .booking-main {
+    inline-size: calc(100% - 2.5rem);
+  }
+
+  .booking-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .booking-room-photo {
+    aspect-ratio: 2.2;
+  }
+}
+
+@media (max-width: 460px) {
+  .date-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .booking-submit {
+    inline-size: 100%;
+  }
+}
+
+@media (prefers-contrast: more), (forced-colors: active) {
+  .booking-field select {
+    appearance: auto;
+    background-image: none;
+  }
+}
