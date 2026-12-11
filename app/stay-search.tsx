@@ -1,0 +1,121 @@
+"use client";
+
+import { useRef, useState } from "react";
+import { nextDay, parseDate, stayNights, todayInIndia } from "./dates";
+import { rooms } from "./hotel";
+import { Icon } from "./icons";
+
+const display = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+const heading = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+const weekday = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+
+function Calendar({ from, until, value, choose, close }: {
+  from: string; until?: string; value: string; choose: (date: string) => void; close: () => void;
+}) {
+  const [month, setMonth] = useState(() => parseDate((value || from).slice(0, 7) + "-01")!);
+  const year = month.getUTCFullYear();
+  const index = month.getUTCMonth();
+  const days = new Date(Date.UTC(year, index + 1, 0)).getUTCDate();
+  const prefix = month.toISOString().slice(0, 7);
+
+  return (
+    <div className="calendar">
+      <div className="calendar-heading">
+        <h2 id="pick-date">{until ? "Check-out" : "Check-in"}</h2>
+        <button type="button" autoFocus onClick={close} aria-label="Close calendar"><Icon name="close"/></button>
+      </div>
+      <div className="month">
+        <button type="button" disabled={prefix <= from.slice(0, 7)} aria-label="Previous month"
+          onClick={() => setMonth(new Date(Date.UTC(year, index - 1, 1)))}><Icon name="left" size={18}/></button>
+        <strong aria-live="polite">{heading.format(month)}</strong>
+        <button type="button" disabled={!!until && prefix >= until.slice(0, 7)} aria-label="Next month"
+          onClick={() => setMonth(new Date(Date.UTC(year, index + 1, 1)))}><Icon name="right" size={18}/></button>
+      </div>
+      <div className="days">
+        {weekday.map(day => <span key={day}>{day}</span>)}
+        {Array.from({length: month.getUTCDay()}, (_, i) => <i key={i}/>)}
+        {Array.from({length: days}, (_, i) => {
+          const date = prefix + "-" + String(i + 1).padStart(2, "0");
+          return (
+            <button key={date} type="button" disabled={date < from || (!!until && date > until)}
+              aria-pressed={date === value} aria-label={display.format(parseDate(date)!)}
+              onClick={() => choose(date)}>{i + 1}</button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export default function StaySearch() {
+  const [room, setRoom] = useState<keyof typeof rooms>("ac");
+  const [arrival, setArrival] = useState("");
+  const [departure, setDeparture] = useState("");
+  const [picker, setPicker] = useState<"in" | "out" | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const today = todayInIndia();
+  const lastDay = parseDate(arrival || today)!;
+  lastDay.setUTCDate(lastDay.getUTCDate() + 365);
+
+  function show(which: "in" | "out") {
+    setPicker(which);
+    dialog.current?.showModal();
+  }
+
+  function choose(date: string) {
+    if (picker === "in") {
+      setArrival(date);
+      if (!stayNights(date, departure)) {
+        setDeparture("");
+        setPicker("out");
+        return;
+      }
+    } else {
+      if (arrival < today) setArrival(today);
+      setDeparture(date);
+    }
+    dialog.current?.close();
+  }
+
+  return (
+    <form className="stay-search content" method="get" action="/book" aria-label="Plan your stay"
+      onSubmit={event => {
+        if (arrival < today || !stayNights(arrival, departure)) {
+          event.preventDefault();
+          show(arrival < today ? "in" : "out");
+        }
+      }}>
+      <input type="hidden" name="checkIn" value={arrival}/>
+      <input type="hidden" name="checkOut" value={departure}/>
+      {(["in", "out"] as const).map(key => {
+        const date = parseDate(key === "in" ? arrival : departure);
+        return (
+          <button key={key} className="search-field" type="button" onClick={() => show(key)} aria-haspopup="dialog">
+            <Icon name="calendar" size={26} />
+            <span>Check-{key}<small>{date ? display.format(date) : "Select date"}</small></span>
+            <Icon name="down" size={17} />
+          </button>
+        );
+      })}
+      <label className="search-field">
+        <Icon name="bed" size={28} />
+        <span>Room type<small>{rooms[room].shortName}</small></span>
+        <select name="room" aria-label="Room type" value={room}
+          onChange={event => setRoom(event.target.value === "ac" ? "ac" : "non-ac")}>
+          {Object.values(rooms).map(option => (
+            <option value={option.id} key={option.id}>{option.shortName}</option>
+          ))}
+        </select>
+        <Icon name="down" size={17} />
+      </label>
+      <button className="button button-dark search-submit" type="submit">Check rates &amp; book<Icon name="right" /></button>
+      <dialog ref={dialog} aria-labelledby="pick-date" onClose={() => setPicker(null)}
+        onClick={event => { if (event.currentTarget === event.target) dialog.current?.close(); }}>
+        {picker && <Calendar key={picker} value={picker === "in" ? arrival : departure}
+          from={picker === "in" ? today : nextDay(arrival >= today ? arrival : today)}
+          until={picker === "in" ? undefined : lastDay.toISOString().slice(0, 10)}
+          choose={choose} close={() => dialog.current?.close()}/>}
+      </dialog>
+    </form>
+  );
+}

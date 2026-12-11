@@ -1,43 +1,24 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
-
-const rooms = {
-  ac: {
-    label: 'Deluxe Room (AC)',
-    rate: 1700,
-    photo: '/assets/room-bright-small.webp',
-    height: 400,
-    alt: 'Deluxe guest room with a double bed and bright curtains',
-  },
-  'non-ac': {
-    label: 'Deluxe Room (Non-AC)',
-    rate: 1200,
-    photo: '/assets/room-red-small.webp',
-    height: 450,
-    alt: 'Deluxe guest room with a double bed, red wall and ceiling fan',
-  },
-} as const;
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { currency, phone, phoneLink, rooms } from '../hotel';
+import { Icon } from '../icons';
+import { nextDay, parseDate, stayNights, todayInIndia } from '../dates';
 
 type Room = keyof typeof rooms;
 type Stay = { room: Room; checkIn: string; checkOut: string };
 type Quote = { stay: Stay; nights: number; total: number };
+type BookingOptions = {
+  initialStay: Stay;
+  online: boolean;
+  autoCheck: boolean;
+  adjusted: boolean;
+};
 type View =
-  | { kind: 'starting' | 'loading' | 'phone' }
-  | { kind: 'form'; initialStay: Stay }
+  | { kind: 'starting' | 'loading' }
+  | { kind: 'form'; options: BookingOptions }
   | { kind: 'status'; reference: string };
 
-const currency = new Intl.NumberFormat('en-IN', {
-  style: 'currency',
-  currency: 'INR',
-  maximumFractionDigits: 0,
-});
-const indiaDate = new Intl.DateTimeFormat('en-IN', {
-  year: 'numeric',
-  month: '2-digit',
-  day: '2-digit',
-  timeZone: 'Asia/Kolkata',
-});
 const displayDate = new Intl.DateTimeFormat('en-IN', {
   day: 'numeric',
   month: 'long',
@@ -51,22 +32,22 @@ function isRoom(room: unknown): room is Room {
   return room === 'ac' || room === 'non-ac';
 }
 
-function todayInIndia() {
-  const parts = Object.fromEntries(indiaDate.formatToParts(new Date()).map(({ type, value }) => [type, value]));
-  return [parts.year, parts.month, parts.day].join('-');
-}
-
-function parseDate(value: unknown) {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
-  const date = new Date(value + 'T12:00:00Z');
-  return Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value ? null : date;
-}
-
-function nextDay(value: string) {
-  const date = parseDate(value);
-  if (!date) return '';
-  date.setUTCDate(date.getUTCDate() + 1);
-  return date.toISOString().slice(0, 10);
+function bookingOptions(query: URLSearchParams, online: boolean): BookingOptions {
+  const room = query.get('room');
+  const arrival = query.get('checkIn');
+  const departure = query.get('checkOut');
+  const today = todayInIndia();
+  const checkIn = arrival && arrival >= today && nextDay(arrival) ? arrival : today;
+  const checkOut = arrival === checkIn && departure && stayNights(checkIn, departure) ? departure : nextDay(checkIn);
+  const suppliedDates = arrival !== null || departure !== null;
+  const adjusted = (room !== null && !isRoom(room)) ||
+    (suppliedDates && (arrival !== checkIn || departure !== checkOut));
+  return {
+    initialStay: { room: isRoom(room) ? room : 'ac', checkIn, checkOut },
+    online,
+    autoCheck: online && suppliedDates && !adjusted,
+    adjusted,
+  };
 }
 
 function positiveInteger(value: unknown): value is number {
@@ -104,32 +85,12 @@ function reserveReference(reference: string) {
   window.history.replaceState(window.history.state, '', url);
 }
 
-function PhoneBooking({ withoutJavaScript = false }: { withoutJavaScript?: boolean }) {
-  const titleId = useId();
-
-  return (
-    <section className="booking-card booking-message" aria-labelledby={titleId}>
-      <div>
-        <h2 id={titleId}>Reserve by phone</h2>
-        <p>
-          {withoutJavaScript && 'Call Rexon Residency to check room availability and reserve your stay.'}
-          {!withoutJavaScript && 'Online booking is currently unavailable. Call Rexon Residency to check room availability and reserve your stay.'}
-        </p>
-      </div>
-      <div className="actions">
-        <a className="button button-dark" href="tel:+918593996047">Call +91 85939 96047</a>
-        <a className="button button-outline" href="/#rooms">Back to rooms</a>
-      </div>
-    </section>
-  );
-}
-
 type Availability =
   | { kind: 'idle' }
   | { kind: 'checking' | 'unavailable' | 'error'; message: string }
   | { kind: 'available'; quote: Quote; message: string };
 
-function BookingForm({ initialStay }: { initialStay: Stay }) {
+function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOptions) {
   const [stay, setStay] = useState(initialStay);
   const [availability, setAvailability] = useState<Availability>({ kind: 'idle' });
   const [submitting, setSubmitting] = useState(false);
@@ -143,6 +104,7 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
   const checkoutKey = useRef<{ body: string; key: string | undefined } | null>(null);
   const minimum = todayInIndia();
   const selected = rooms[stay.room];
+  const nights = stay.checkIn >= minimum ? stayNights(stay.checkIn, stay.checkOut) : 0;
   const quote = availability.kind === 'available' ? availability.quote : null;
   const checking = availability.kind === 'checking';
 
@@ -150,12 +112,15 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
     if (quote) guestName.current?.focus();
   }, [quote]);
 
-  useEffect(() => () => {
-    availabilityRequest.current?.abort();
-    checkoutRequest.current?.abort();
-    availabilityRequest.current = null;
-    checkoutRequest.current = null;
-  }, []);
+  useEffect(() => {
+    if (autoCheck) void checkAvailability(initialStay);
+    return () => {
+      availabilityRequest.current?.abort();
+      checkoutRequest.current?.abort();
+      availabilityRequest.current = null;
+      checkoutRequest.current = null;
+    };
+  }, [autoCheck, initialStay]);
 
   function changeStay(nextStay: Stay) {
     availabilityRequest.current?.abort();
@@ -169,20 +134,20 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
 
   function validateDates(form: HTMLFormElement) {
     const badArrival = !parseDate(stay.checkIn) || stay.checkIn < todayInIndia();
-    const badDeparture = !parseDate(stay.checkOut) || stay.checkOut <= stay.checkIn;
+    const badDeparture = !stayNights(stay.checkIn, stay.checkOut);
     checkInField.current?.setCustomValidity(badArrival ? 'Choose a check-in date on or after today.' : '');
-    checkOutField.current?.setCustomValidity(badDeparture ? 'Choose a check-out date after check-in.' : '');
+    checkOutField.current?.setCustomValidity(badDeparture ? 'Choose a stay of 1 to 365 nights.' : '');
     return form.reportValidity();
   }
 
-  async function checkAvailability() {
+  async function checkAvailability(requestedStay: Stay) {
     const controller = new AbortController();
     availabilityRequest.current = controller;
     setAvailability({ kind: 'checking', message: 'Checking availability for your dates…' });
 
     const fallback = 'Availability could not be checked. Try again or call Rexon Residency.';
     try {
-      const query = new URLSearchParams(stay);
+      const query = new URLSearchParams(requestedStay);
       const result = await api('/api/booking/availability?' + query, fallback, controller);
       if (availabilityRequest.current !== controller) return;
       if (result.available === false) {
@@ -197,7 +162,7 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
       }
       setAvailability({
         kind: 'available',
-        quote: { stay, nights: result.nights, total: result.total },
+        quote: { stay: requestedStay, nights: result.nights, total: result.total },
         message: 'Room available. Enter your details to continue.',
       });
     } catch (error) {
@@ -265,8 +230,75 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
     if (quote?.stay === stay) {
       void openCheckout(quote);
     } else {
-      void checkAvailability();
+      void checkAvailability(stay);
     }
+  }
+
+  const stayFields = (
+    <>
+      <div className="booking-field">
+        <label htmlFor="room">Room type</label>
+        <select id="room" name="room" value={stay.room} required onChange={(event) => {
+          const room = event.currentTarget.value;
+          if (isRoom(room)) changeStay({ ...stay, room });
+        }}>
+          <option value="ac">{rooms.ac.label}</option>
+          <option value="non-ac">{rooms['non-ac'].label}</option>
+        </select>
+      </div>
+      <div className="date-fields">
+        <div className="booking-field">
+          <label htmlFor="check-in">Check-in</label>
+          <input ref={checkInField} id="check-in" name="checkIn" type="date" value={stay.checkIn} min={minimum}
+            required aria-describedby="date-note"
+            onChange={(event) => {
+              const checkIn = event.currentTarget.value;
+              const checkOut = checkIn && checkIn >= minimum && stay.checkOut <= checkIn
+                ? nextDay(checkIn) : stay.checkOut;
+              changeStay({ ...stay, checkIn, checkOut });
+            }} />
+        </div>
+        <div className="booking-field">
+          <label htmlFor="check-out">Check-out</label>
+          <input ref={checkOutField} id="check-out" name="checkOut" type="date" value={stay.checkOut}
+            min={nextDay(stay.checkIn) || nextDay(minimum)} required aria-describedby="date-note"
+            onChange={(event) => changeStay({ ...stay, checkOut: event.currentTarget.value })} />
+        </div>
+      </div>
+      <p className="booking-note" id="date-note">
+        {adjusted && stay === initialStay
+          ? 'We adjusted your selection. Please review the room and dates.'
+          : !nights
+            ? 'Choose 1 to 365 nights, starting today or later.'
+            : 'Dates are in local time in India.'}
+      </p>
+    </>
+  );
+
+  if (!online) {
+    return (
+      <section className="booking-card booking-phone" aria-label="Phone reservation">
+        <figure className="booking-photo">
+          <img src={`/assets/${selected.image}.webp`} width={selected.width} height={selected.height} alt={selected.alt} />
+          <figcaption>
+            <h2>{selected.label}</h2>
+            <p>{currency.format(selected.rate)} per night</p>
+          </figcaption>
+        </figure>
+        <div className="booking-form">
+          {stayFields}
+          <div className="booking-estimate" aria-live="polite" aria-atomic="true">
+            <span>Estimated total{nights > 0 && ` · ${nights} ${nights === 1 ? 'night' : 'nights'}`}</span>
+            <strong>{nights ? currency.format(nights * selected.rate) : '—'}</strong>
+          </div>
+          <p>Call us to check availability, confirm your rate and reserve your room.</p>
+          <a className="button button-dark booking-call" href={phoneLink}>
+            <Icon name="phone" size={18} />
+            Call {phone}
+          </a>
+        </div>
+      </section>
+    );
   }
 
   return (
@@ -274,31 +306,7 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
       <form className="booking-card booking-form" onSubmit={submit}>
         <fieldset disabled={submitting}>
           <legend>Choose your room and dates</legend>
-          <div className="booking-field">
-            <label htmlFor="room">Room type</label>
-            <select id="room" name="room" value={stay.room} required onChange={(event) => {
-              const room = event.currentTarget.value;
-              if (isRoom(room)) changeStay({ ...stay, room });
-            }}>
-              <option value="ac">{rooms.ac.label}</option>
-              <option value="non-ac">{rooms['non-ac'].label}</option>
-            </select>
-          </div>
-          <div className="date-fields">
-            <div className="booking-field">
-              <label htmlFor="check-in">Check-in</label>
-              <input ref={checkInField} id="check-in" name="checkIn" type="date" value={stay.checkIn} min={minimum}
-                required aria-describedby="date-note"
-                onChange={(event) => changeStay({ ...stay, checkIn: event.currentTarget.value })} />
-            </div>
-            <div className="booking-field">
-              <label htmlFor="check-out">Check-out</label>
-              <input ref={checkOutField} id="check-out" name="checkOut" type="date" value={stay.checkOut}
-                min={nextDay(stay.checkIn) || nextDay(minimum)} required aria-describedby="date-note"
-                onChange={(event) => changeStay({ ...stay, checkOut: event.currentTarget.value })} />
-            </div>
-          </div>
-          <p className="booking-note" id="date-note">Dates use local time in India.</p>
+          {stayFields}
           {!quote && (
             <button className="button button-dark booking-submit" type="submit" disabled={checking}>
               {checking ? 'Checking…' : 'Check availability'}
@@ -334,7 +342,7 @@ function BookingForm({ initialStay }: { initialStay: Stay }) {
 
       <aside className="booking-card booking-summary" aria-labelledby="summary-title">
         <div className="booking-room-photo">
-          <img src={selected.photo} width={600} height={selected.height} alt={selected.alt} />
+          <img src={`/assets/${selected.image}.webp`} width={selected.width} height={selected.height} alt={selected.alt} />
         </div>
         <div className="booking-summary-body">
           <h2 id="summary-title">Your stay</h2>
@@ -471,7 +479,7 @@ function StatusCard({ reference }: { reference: string }) {
           </button>
         )}
         <a className="button button-outline" href="/#rooms">Back to rooms</a>
-        <a className="button button-outline" href="tel:+918593996047">Call for help</a>
+        <a className="button button-outline" href={phoneLink}>Call for help</a>
       </div>
     </section>
   );
@@ -497,17 +505,11 @@ export default function Booking() {
     async function openBooking() {
       try {
         const config = await api('/api/booking/config', 'Online booking is unavailable.', controller);
-        if (!active) return;
-        if (config.enabled === true) {
-          const room = query.get('room');
-          const checkIn = todayInIndia();
-          setView({ kind: 'form', initialStay: { room: isRoom(room) ? room : 'ac', checkIn, checkOut: nextDay(checkIn) } });
-          return;
-        }
+        if (active) setView({ kind: 'form', options: bookingOptions(query, config.enabled === true) });
       } catch {
         // Phone reservations remain available if the booking service cannot be reached.
+        if (active) setView({ kind: 'form', options: bookingOptions(query, false) });
       }
-      if (active) setView({ kind: 'phone' });
     }
 
     function checkRestoredPage(event: PageTransitionEvent) {
@@ -528,18 +530,30 @@ export default function Booking() {
   return (
     <main id="main" className="booking-main content">
       <header className="booking-heading">
-        <p>Kattappana, Kerala</p>
-        <h1>{view.kind === 'status' ? 'Your booking' : 'Book your stay'}</h1>
+        <div>
+          <p>Kattappana, Kerala</p>
+          <h1>{view.kind === 'status' ? 'Your booking'
+            : view.kind === 'form' && !view.options.online ? 'Reserve by phone' : 'Book your stay'}</h1>
+        </div>
+        {view.kind === 'form' && <a className="booking-return" href="/#rooms">← Back to rooms</a>}
       </header>
       {view.kind === 'loading' && (
         <section className="booking-card booking-message" aria-label="Booking availability" role="status">
           <p>Checking online booking availability…</p>
         </section>
       )}
-      {view.kind === 'phone' && <PhoneBooking />}
-      {view.kind === 'form' && <BookingForm initialStay={view.initialStay} />}
+      {view.kind === 'form' && <BookingForm {...view.options} />}
       {view.kind === 'status' && <StatusCard reference={view.reference} />}
-      <noscript><PhoneBooking withoutJavaScript /></noscript>
+      <noscript>
+        <section className="booking-card booking-message">
+          <h2>Reserve by phone</h2>
+          <p>Call Rexon Residency to check room availability and reserve your stay.</p>
+          <div className="actions">
+            <a className="button button-dark" href={phoneLink}>Call {phone}</a>
+            <a className="button button-outline" href="/#rooms">Back to rooms</a>
+          </div>
+        </section>
+      </noscript>
     </main>
   );
 }

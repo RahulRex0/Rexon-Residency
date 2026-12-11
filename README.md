@@ -34,3 +34,10 @@ Checkout is off by default. For live booking, configure the following in the Wor
 | `BOOKING_ENABLED` | Set to `true` once the preceding values are ready |
 
 Subscribe the Razorpay webhook to `payment_link.paid`, `payment_link.expired`, and `payment_link.cancelled`. Add date blocks for existing reservations before opening online checkout.
+
+## Guest website
+
+- The homepage planner passes `room`, `checkIn`, and `checkOut` to `/book`. The calendar uses Indian local time. Stays can be 1–365 nights.
+- When online booking is off or the service is unavailable, guests can edit their stay, see an estimated price, and call the hotel to confirm availability. When enabled, checkout requires a fresh quote from the Worker.
+- Guest-facing rates and contact details live in `app/hotel.ts`. Keep them aligned with the Worker’s authoritative rates in `worker/index.ts`.
+- All fonts and images are served locally. The opening landscape and destination illustration are AI-generated. The guest-room photos and gallery show the property.

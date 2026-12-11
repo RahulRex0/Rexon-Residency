@@ -10,7 +10,7 @@ export const metadata: Metadata = {
   metadataBase: siteUrl,
   title: "Rexon Residency · Kattappana, Kerala",
   description,
-  icons: { icon: "/assets/favicon.png" },
+  icons: { icon: "/assets/favicon.svg" },
   openGraph: {
     type: "website",
     title: "Rexon Residency · Kattappana",
@@ -20,14 +20,14 @@ export const metadata: Metadata = {
 };
 
 export const viewport = {
-  themeColor: "#f7f5ee",
+  themeColor: "#faf9f4",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en">
       <head>
-        <link rel="preload" href="/assets/instrument-serif.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/assets/libre-caslon-display.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
       </head>
       <body>{children}</body>
     </html>

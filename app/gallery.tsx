@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Icon } from "./icons";
+import { useSwipe } from "./swipe";
+import { useRef, useState } from "react";
 import type { MouseEvent } from "react";
 
 const photos = [
@@ -62,14 +64,14 @@ const thumbnails = [
     label: "Enlarge the guest hallway",
   },
   {
-    index: 9,
-    className: "gallery-link gallery-bath",
+    index: 5,
+    className: "gallery-link gallery-orange",
     width: 1050,
     height: 1400,
     smallWidth: 450,
     sizes: standardThumbnailSizes,
-    alt: "Tiled guest bathroom with a sink and toilet",
-    label: "Enlarge the guest bathroom",
+    alt: "Bed beside an orange wall",
+    label: "Enlarge the orange room",
   },
 ] as const;
 
@@ -80,16 +82,11 @@ export default function Gallery() {
   const supportsDialog = typeof dialog?.showModal === "function";
   const currentPhoto = currentIndex === null ? undefined : photos[currentIndex];
 
-  useEffect(() => () => {
-    document.body.classList.remove("gallery-opened");
-  }, []);
-
   function openPhoto(index: number, opener: HTMLElement) {
     if (!supportsDialog || !dialog) return;
     trigger.current = opener;
     setCurrentIndex(index);
     dialog.showModal();
-    document.body.classList.add("gallery-opened");
   }
 
   function openThumbnail(event: MouseEvent<HTMLAnchorElement>, index: number) {
@@ -103,22 +100,23 @@ export default function Gallery() {
   }
 
   function finishClose() {
-    document.body.classList.remove("gallery-opened");
     trigger.current?.focus({ preventScroll: true });
   }
 
+  const swipe = useSwipe(movePhoto);
+
   return (
-    <section className="gallery-section" id="gallery" aria-labelledby="gallery-title">
+    <section className="gallery-section section" id="gallery" aria-labelledby="gallery-title">
       <div className="content">
         <header className="section-heading gallery-heading">
-          <h2 id="gallery-title">Photo gallery</h2>
+          <div><p className="eyebrow">Inside Rexon</p><h2 id="gallery-title">Photo gallery</h2></div>
           <button
             className="button button-gallery-outline gallery-open"
             type="button"
             hidden={!supportsDialog}
             onClick={(event) => openPhoto(0, event.currentTarget)}
           >
-            View all {photos.length} photos
+            View all {photos.length} photos <Icon name="right" size={18} />
           </button>
         </header>
         <div className="gallery-grid">
@@ -168,9 +166,9 @@ export default function Gallery() {
         <div className="lightbox-content">
           <header className="lightbox-header">
             <h2 id="lightbox-title">Rexon Residency photos</h2>
-            <button className="button lightbox-close" type="button" autoFocus onClick={() => dialog?.close()}>Close</button>
+            <button className="button lightbox-close" type="button" autoFocus onClick={() => dialog?.close()} aria-label="Close gallery"><Icon name="close" /></button>
           </header>
-          <figure className="lightbox-figure">
+          <figure className="lightbox-figure" {...swipe}>
             {currentPhoto && (
               <img className="lightbox-image" alt={currentPhoto.caption} src={`/assets/${currentPhoto.file}.webp`} />
             )}
@@ -179,8 +177,8 @@ export default function Gallery() {
             </figcaption>
           </figure>
           <div className="lightbox-controls">
-            <button className="button lightbox-previous" type="button" onClick={() => movePhoto(-1)}>Previous photo</button>
-            <button className="button lightbox-next" type="button" onClick={() => movePhoto(1)}>Next photo</button>
+            <button className="button lightbox-previous" type="button" onClick={() => movePhoto(-1)} aria-label="Previous photo"><Icon name="left" /></button>
+            <button className="button lightbox-next" type="button" onClick={() => movePhoto(1)} aria-label="Next photo"><Icon name="right" /></button>
           </div>
         </div>
       </dialog>

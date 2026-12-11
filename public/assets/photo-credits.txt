@@ -35,3 +35,6 @@ Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGE
 
 Single bed by the window (gallery-single.webp)
 Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
+
+The panoramic landscape (idukki.webp) is an AI-generated illustration inspired by the Idukki hills and reservoir. It is not a view from the hotel.
+The ink-style illustration (kerala.webp) is AI-generated artwork inspired by the landscape of Kerala.

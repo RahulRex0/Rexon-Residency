@@ -1,9 +1,12 @@
+import { currency, rooms, phone, phoneLink } from "./hotel";
+import SiteHeader from "./site-header";
+import Hero from "./hero";
+import { Footer } from "./footer";
+import { Icon } from "./icons";
 import type { Metadata } from "next";
 import Gallery from "./gallery";
 import { heroImageUrl, siteUrl } from "./site-config";
 
-const phone = "+91 85939 96047";
-const phoneLink = `tel:${phone.replaceAll(" ", "")}`;
 const directionsUrl = "https://www.google.com/maps/dir/?api=1&destination=Rexon+Residency%2C+Kattappana&destination_place_id=ChIJBSAuh-OpBzsRhIKqSvoRWUY";
 
 export const metadata: Metadata = {
@@ -36,31 +39,6 @@ const hotel = {
   },
 };
 
-const rooms = [
-  {
-    id: "ac",
-    name: "Deluxe Room (AC)",
-    image: "room-bright",
-    width: 1400,
-    height: 933,
-    alt: "Deluxe AC room with a double bed and orange curtains",
-    description: "Air conditioning, a double bed, a flat-screen TV and a private bathroom with a shower.",
-    price: "₹1,700",
-    bookText: "Book AC room",
-  },
-  {
-    id: "non-ac",
-    name: "Deluxe Room (Non-AC)",
-    image: "room-red",
-    width: 1280,
-    height: 960,
-    alt: "Deluxe non-AC room with a double bed, red wall and ceiling fan",
-    description: "A ceiling fan, a double bed, a flat-screen TV and a private bathroom with a shower.",
-    price: "₹1,200",
-    bookText: "Book non-AC room",
-  },
-];
-
 const attractions = [
   {
     name: "Anchuruli Tunnel",
@@ -86,146 +64,89 @@ const attractions = [
 
 export default function HomePage() {
   return (
-    <>
+    <div id="top">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(hotel).replace(/</g, "\\u003c") }}
       />
       <a className="skip-link" href="#main">Skip to content</a>
-      <header className="site-header frame" id="top">
-        <a className="brand" href="#top" aria-label="Rexon Residency home">
-          <span className="brand-mark" aria-hidden="true">R</span>
-          <span>Rexon Residency</span>
-        </a>
-        <nav className="site-nav" aria-label="Main navigation">
-          <a href="#rooms">Rooms</a>
-          <a href="#gallery">Gallery</a>
-          <a href="#nearby">Nearby</a>
-          <a href="#location">Location</a>
-        </nav>
-        <a className="button button-outline header-call" href={phoneLink}>Call to enquire</a>
-      </header>
-
+      <SiteHeader home />
       <main id="main" tabIndex={-1}>
-        <section className="hero frame" aria-labelledby="page-title">
-          <img
-            className="hero-image"
-            src="/assets/hero.webp"
-            srcSet="/assets/hero-small.webp 900w, /assets/hero.webp 2000w"
-            sizes="(max-width: 720px) calc(100vw - 28px), (max-width: 1512px) calc(100vw - 72px), 1440px"
-            width={2000}
-            height={1500}
-            alt="The illuminated Rexon building and entrance ramp at dusk"
-            fetchPriority="high"
-          />
-          <div className="hero-content">
-            <p className="location-tag">Kattappana, Kerala</p>
-            <h1 id="page-title">Rexon<br /> Residency</h1>
-            <p className="hero-description">AC and non-AC rooms near Errattayar Road in Kattappana.</p>
-            <div className="actions">
-              <a className="button button-lime" href="#rooms">Explore rooms</a>
-              <a className="button button-hero-outline" href={directionsUrl} target="_blank" rel="noopener">Get directions</a>
-            </div>
-          </div>
-        </section>
-
+        <Hero />
         <ul className="amenities content" aria-label="Hotel amenities">
-          <li>Wi-Fi</li>
-          <li>Free on-site parking</li>
-          <li>Private bathrooms</li>
-          <li>Room service</li>
+          <li><Icon name="wifi"/>Wi-Fi</li>
+          <li><Icon name="car"/>Free parking</li>
+          <li><Icon name="service"/>Room service</li>
+          <li><Icon name="shower"/>Private bathrooms</li>
         </ul>
 
-        <section className="rooms content" id="rooms" aria-labelledby="rooms-title">
+        <section className="rooms content section" id="rooms" aria-labelledby="rooms-title">
           <header className="section-heading">
-            <h2 id="rooms-title">Rooms for your stay</h2>
-            <p>Both Deluxe Rooms have a double bed and a private bathroom. Choose air conditioning or a ceiling fan.</p>
+            <p className="eyebrow">Accommodation</p>
+            <h2 id="rooms-title">Our rooms</h2>
           </header>
           <div className="room-grid">
-            {rooms.map((room) => (
-              <article className="room-card" key={room.id}>
+            {Object.values(rooms).map(room => (
+              <article key={room.id}>
                 <img
                   src={`/assets/${room.image}.webp`}
                   srcSet={`/assets/${room.image}-small.webp 600w, /assets/${room.image}.webp ${room.width}w`}
-                  sizes="(max-width: 650px) calc(100vw - 40px), (max-width: 1260px) 45vw, 576px"
-                  width={room.width}
-                  height={room.height}
-                  loading="lazy"
-                  decoding="async"
-                  alt={room.alt}
+                  sizes="(max-width: 700px) 92vw, (max-width: 1400px) 44vw, 610px"
+                  width={room.width} height={room.height} loading="lazy" alt={room.alt}
                 />
-                <div className="room-info">
-                  <h3>{room.name}</h3>
-                  <p>{room.description}</p>
-                  <p className="room-price"><strong>{room.price}</strong> per night</p>
-                  <a className="button button-dark room-action" href={`/book?room=${room.id}`}>{room.bookText}</a>
+                <h3>{room.label}</h3>
+                <p>{room.description}</p>
+                <div className="room-rate">
+                  <span><strong>{currency.format(room.rate)}</strong> / night</span>
+                  <a className="text-link" href={`/book?room=${room.id}`} aria-label={`Book ${room.label}`}>
+                    Book room <Icon name="external" size={17} />
+                  </a>
                 </div>
               </article>
             ))}
           </div>
-          <p className="twin-note"><strong>Prefer separate beds?</strong> Ask about the Deluxe Twin Room.</p>
+          <p className="twin-note">Prefer separate beds? <a href={phoneLink}>Call about our Deluxe Twin Room</a>.</p>
         </section>
-
         <Gallery />
-
-        <section className="nearby-section" id="nearby" aria-labelledby="nearby-title">
-          <div className="content">
-            <header className="section-heading">
-              <h2 id="nearby-title">Places to visit nearby</h2>
-            </header>
+        <section className="nearby content section split" id="nearby" aria-labelledby="nearby-title">
+          <img src="/assets/kerala.webp" alt="" width="1122" height="1402" loading="lazy" />
+          <div>
+            <p className="eyebrow">Nearby attractions</p>
+            <h2 id="nearby-title">Explore Idukki</h2>
             <ul className="attractions">
-              {attractions.map((attraction) => (
+              {attractions.map(attraction => (
                 <li key={attraction.name}>
-                  <h3>{attraction.name}</h3>
-                  <p>{attraction.description}</p>
-                  <a href={attraction.map} aria-label={`View ${attraction.name} on Google Maps`} rel="noopener" target="_blank">
-                    View on map
+                  <a href={attraction.map} rel="noopener" target="_blank" aria-label={`View ${attraction.name} on Google Maps`}>
+                    <div><h3>{attraction.name}</h3><p>{attraction.description}</p></div>
+                    <Icon name="external" />
                   </a>
                 </li>
               ))}
             </ul>
           </div>
         </section>
-
-        <section className="location-section content" id="location" aria-labelledby="location-title">
-          <figure className="entrance">
-            <img
-              src="/assets/gallery-entrance.webp"
-              srcSet="/assets/gallery-entrance-small.webp 450w, /assets/gallery-entrance.webp 1050w"
-              sizes="(max-width: 760px) calc(100vw - 40px), (max-width: 1260px) 47vw, 600px"
-              width={1050}
-              height={1400}
-              alt="Daylight view of the entrance ramp below the Rooms sign"
-              loading="lazy"
-              decoding="async"
-            />
-            <figcaption>The entrance ramp from Errattayar Road</figcaption>
-          </figure>
-          <div className="location-copy">
-            <h2 id="location-title">Find us in<br /> Kattappana</h2>
+        <section className="location content section split" id="location" aria-labelledby="location-title">
+          <div>
+            <p className="eyebrow">Contact &amp; directions</p>
+            <h2 id="location-title">Find us in Kattappana</h2>
             <address>
               <strong>Rexon Residency</strong><br />
-              Near Errattayar Road<br />
-              Kattappana, Idukki, Kerala 685508
+              Near Errattayar Road, Kattappana<br />
+              Idukki, Kerala 685508
             </address>
-            <p>Look for the Rooms sign above the ramp. Call <a className="phone-text" href={phoneLink}>{phone}</a> for rates and availability.</p>
-            <div className="actions location-actions">
-              <a className="button button-dark" href={directionsUrl} target="_blank" rel="noopener">Directions on Google Maps</a>
+            <p>Look for the Rooms sign above the entrance ramp.</p>
+            <div className="actions">
+              <a className="button button-dark" href={directionsUrl} target="_blank" rel="noopener">
+                Get directions <Icon name="external" size={17} />
+              </a>
+              <a className="call" href={phoneLink}><Icon name="phone" size={17} />{phone}</a>
             </div>
           </div>
+          <img src="/assets/hero.webp" width="2000" height="1500" loading="lazy"
+            alt="Rexon Residency at dusk, with the entrance ramp on the left" />
         </section>
       </main>
-
-      <footer className="site-footer">
-        <div className="content footer-inner">
-          <a className="brand" href="#top" aria-label="Rexon Residency, back to top">
-            <span className="brand-mark" aria-hidden="true">R</span>
-            <span>Rexon Residency</span>
-          </a>
-          <p>Kattappana, Kerala</p>
-          <a className="photo-credits" href="/assets/photo-credits.txt">Photo credits</a>
-        </div>
-      </footer>
-    </>
+      <Footer />
+    </div>
   );
 }
