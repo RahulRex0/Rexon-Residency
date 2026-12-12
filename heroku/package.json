@@ -1,0 +1,11 @@
+{
+  "name": "rexon-heroku",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test gmail.test.mjs"
+  },
+  "dependencies": {
+    "nodemailer": "10.6.6"
+  }
+}

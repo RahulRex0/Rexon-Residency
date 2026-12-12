@@ -27,7 +27,53 @@ const displayDate = new Intl.DateTimeFormat('en-IN', {
   timeZone: 'UTC',
 });
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const checkoutHosts = new Set(['rzp.io', 'rzp.link', 'razorpay.com', 'pay.razorpay.com']);
+
+type Payment = {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+};
+
+type RazorpayCheckout = new (options: {
+  key: string;
+  order_id: string;
+  amount: number;
+  currency: 'INR';
+  name: string;
+  description: string;
+  prefill: { name: string; email: string };
+  theme: { color: string };
+  timeout: number;
+  retry: { enabled: boolean };
+  modal: { ondismiss: () => void };
+  handler: (payment: Payment) => void;
+}) => {
+  on(event: 'payment.failed', handler: () => void): void;
+  open(): void;
+};
+
+// Load the payment provider only when the guest chooses to pay, before holding a room.
+function loadRazorpay(): Promise<RazorpayCheckout> {
+  const checkoutWindow = window as Window & { Razorpay?: RazorpayCheckout };
+  if (checkoutWindow.Razorpay) return Promise.resolve(checkoutWindow.Razorpay);
+  return new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    function fail() {
+      window.clearTimeout(timer);
+      script.remove();
+      reject(new Error('Razorpay could not load. Please try again or call us to book.'));
+    }
+    const timer = window.setTimeout(fail, 12000);
+    script.onload = () => {
+      window.clearTimeout(timer);
+      if (checkoutWindow.Razorpay) resolve(checkoutWindow.Razorpay);
+      else fail();
+    };
+    script.onerror = fail;
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    document.head.appendChild(script);
+  });
+}
 
 function isRoom(room: unknown): room is Room {
   return room === 'ac' || room === 'non-ac';
@@ -94,15 +140,16 @@ type Availability =
 function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOptions) {
   const [stay, setStay] = useState(initialStay);
   const [availability, setAvailability] = useState<Availability>({ kind: 'idle' });
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<'opening' | 'verifying' | null>(null);
   const [checkoutError, setCheckoutError] = useState('');
+  const [pendingReference, setPendingReference] = useState('');
   const checkInField = useRef<HTMLInputElement>(null);
   const checkOutField = useRef<HTMLInputElement>(null);
   const guestName = useRef<HTMLInputElement>(null);
   const guestEmail = useRef<HTMLInputElement>(null);
   const availabilityRequest = useRef<AbortController | null>(null);
   const checkoutRequest = useRef<AbortController | null>(null);
-  const checkoutKey = useRef<{ body: string; key: string | undefined } | null>(null);
+  const checkouts = useRef(new Map<string, { key: string; reference?: string }>());
   const minimum = todayInIndia();
   const selected = rooms[stay.room];
   const nights = stay.checkIn >= minimum ? stayNights(stay.checkIn, stay.checkOut) : 0;
@@ -187,7 +234,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
 
   async function openCheckout(currentQuote: Quote) {
     const name = guestName.current?.value.trim();
-    const email = guestEmail.current?.value.trim();
+    const email = guestEmail.current?.value.trim().toLowerCase();
     if (!name) {
       guestName.current?.setCustomValidity('Enter your full name.');
       guestName.current?.reportValidity();
@@ -195,40 +242,74 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     }
     if (!email) return;
 
-    const body = JSON.stringify({ ...currentQuote.stay, guestName: name, email });
-    if (checkoutKey.current?.body !== body) {
-      checkoutKey.current = { body, key: globalThis.crypto?.randomUUID?.() };
-    }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (checkoutKey.current.key) headers['Idempotency-Key'] = checkoutKey.current.key;
-
+    const body = JSON.stringify({ ...currentQuote.stay, expectedTotal: currentQuote.total, guestName: name, email });
+    const previousPage = window.location.href;
+    const previousCheckout = checkouts.current.get(body);
     const controller = new AbortController();
     checkoutRequest.current = controller;
-    setSubmitting(true);
+    setSubmitting('opening');
     setCheckoutError('');
+    setPendingReference(previousCheckout?.reference ?? '');
     const fallback = 'Checkout could not be opened. Try again or call Rexon Residency.';
     try {
+      const Razorpay = await loadRazorpay();
+      if (checkoutRequest.current !== controller) return;
+      // A retry, even after editing and restoring the form, must use the same order.
+      const key = previousCheckout?.key ?? crypto.randomUUID();
+      if (!previousCheckout) checkouts.current.set(body, { key });
+      const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': key };
       const result = await api('/api/bookings', fallback, controller, { method: 'POST', headers, body });
       if (checkoutRequest.current !== controller) return;
-      if (typeof result.checkoutUrl !== 'string' || typeof result.reference !== 'string' || !uuid.test(result.reference)) {
+      const { reference, orderId, keyId, amount, holdUntil } = result;
+      if (typeof reference !== 'string' || !uuid.test(reference) ||
+          typeof orderId !== 'string' || !/^order_[a-z0-9]+$/i.test(orderId) ||
+          typeof keyId !== 'string' || !/^rzp_(test|live)_[a-z0-9]+$/i.test(keyId) ||
+          result.currency !== 'INR' || amount !== currentQuote.total * 100 || !positiveInteger(holdUntil)) {
         throw new Error(fallback);
       }
-      let checkout: URL;
-      try {
-        checkout = new URL(result.checkoutUrl);
-      } catch {
-        throw new Error(fallback);
+      checkouts.current.set(body, { key, reference });
+      setPendingReference(reference);
+      const timeout = holdUntil - Math.ceil(Date.now() / 1000);
+      if (timeout <= 0) throw new Error('The room hold has ended. Check your booking status before trying again.');
+      // A reload during a UPI app handoff should show this booking's status.
+      reserveReference(reference);
+      const payment = await new Promise<Payment>((resolve, reject) => {
+        const checkout = new Razorpay({
+          key: keyId,
+          order_id: orderId,
+          amount,
+          currency: 'INR',
+          name: 'Rexon Residency',
+          description: `${selected.label} · ${stay.checkIn} to ${stay.checkOut}`,
+          prefill: { name, email },
+          theme: { color: '#a51722' },
+          timeout,
+          retry: { enabled: false },
+          modal: { ondismiss: () => reject(new Error('Checkout closed. You can resume payment for this stay.')) },
+          handler: resolve,
+        });
+        checkout.on('payment.failed', () => reject(new Error('Payment failed. Check your booking status before retrying.')));
+        checkout.open();
+      });
+
+      if (checkoutRequest.current !== controller) return;
+      setSubmitting('verifying');
+      // The signed response is only for the server. A lost response can still
+      // be reconciled through the webhook and the booking status page.
+      if (payment?.razorpay_order_id === orderId) {
+        const { razorpay_payment_id, razorpay_order_id, razorpay_signature } = payment;
+        await api('/api/booking/verify', 'Checking payment status…', controller, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reference, razorpay_payment_id, razorpay_order_id, razorpay_signature }),
+        }).catch(() => null);
       }
-      if (checkout.protocol !== 'https:' || checkout.username || checkout.password || checkout.port ||
-          !checkoutHosts.has(checkout.hostname)) {
-        throw new Error(fallback);
-      }
-      reserveReference(result.reference);
-      window.location.assign(checkout.href);
+      window.location.replace('/book?reference=' + reference);
     } catch (error) {
       if (checkoutRequest.current === controller) {
+        if (window.location.href !== previousPage) window.history.replaceState(window.history.state, '', previousPage);
         setCheckoutError(errorMessage(error, fallback));
-        setSubmitting(false);
+        setSubmitting(null);
       }
     } finally {
       if (checkoutRequest.current === controller) checkoutRequest.current = null;
@@ -319,7 +400,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   return (
     <div className="booking-layout" id="online-booking">
       <form className="booking-card booking-form" onSubmit={submit}>
-        <fieldset disabled={submitting}>
+        <fieldset disabled={!!submitting}>
           <legend>Choose your room and dates</legend>
           {stayFields}
           {!quote && (
@@ -334,25 +415,30 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           {availability.kind !== 'idle' && availability.message}
         </p>
 
-        <fieldset className="guest-fields" hidden={!quote} disabled={!quote || submitting}>
+        <fieldset className="guest-fields" hidden={!quote} disabled={!quote || !!submitting}>
           <legend>Your details</legend>
           <div className="booking-field">
             <label htmlFor="guest-name">Full name</label>
-            <input ref={guestName} id="guest-name" name="guestName" autoComplete="name" maxLength={120} required
+            <input ref={guestName} id="guest-name" name="guestName" autoComplete="name" maxLength={100} required
               onInput={(event) => event.currentTarget.setCustomValidity('')} />
           </div>
           <div className="booking-field">
             <label htmlFor="guest-email">Email address</label>
             <input ref={guestEmail} id="guest-email" name="email" type="email" autoComplete="email" maxLength={254} required />
           </div>
-          <p className="booking-note">Your room is confirmed after payment is verified.</p>
-          <button className="button button-dark booking-submit" type="submit" disabled={submitting}>
-            {submitting ? 'Opening checkout…' : 'Continue to payment'}
+          <p className="booking-note">We’ll email your booking confirmation once we verify your payment.</p>
+          <button className="button button-dark booking-submit" type="submit" disabled={!!submitting}>
+            {submitting === 'verifying' ? 'Verifying payment…' : submitting ? 'Opening Razorpay…'
+              : `Pay ${quote ? currency.format(quote.total) : ''} with Razorpay`}
           </button>
           <p className="booking-feedback" role="status" aria-atomic="true" data-error={checkoutError ? '' : undefined}>
             {checkoutError}
           </p>
+          {checkoutError && pendingReference && (
+            <a className="booking-return" href={'/book?reference=' + pendingReference}>Check booking status</a>
+          )}
         </fieldset>
+        <p className="booking-note booking-feedback">Need help? <a href={phoneLink}>Call {phone}</a></p>
       </form>
 
       <aside className="booking-card booking-summary" aria-labelledby="summary-title">
@@ -380,12 +466,12 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
 const statuses = {
   confirmed: {
     title: 'Booking confirmed',
-    description: 'Your payment was verified. Save this page and keep your booking reference for check-in.',
+    description: 'We verified your payment. Look for your confirmation by email and keep your booking reference for check-in.',
     retry: false,
   },
   pending: {
     title: 'Payment pending',
-    description: 'Your room is confirmed after payment is verified. Check the status again in a moment.',
+    description: 'We’re waiting for payment confirmation. If you’ve already paid, please wait before trying again.',
     retry: true,
   },
   expired: {
@@ -423,6 +509,8 @@ function StatusCard({ reference }: { reference: string }) {
     if (!validReference) return;
     let active = true;
     const controller = new AbortController();
+    let timer: number | undefined;
+    let retries = 0;
     const fallback = 'Booking status could not be checked. Try again or call for help.';
 
     async function load() {
@@ -439,6 +527,9 @@ function StatusCard({ reference }: { reference: string }) {
         if (!active) return;
         setBooking({ status: result.status, room: result.room, checkIn, checkOut, total: result.total, reference: result.reference });
         setError('');
+        if (result.status === 'pending' && retries < 5) {
+          timer = window.setTimeout(load, 3000 + 1000 * retries++);
+        }
       } catch (error) {
         if (!active) return;
         setBooking(null);
@@ -451,6 +542,7 @@ function StatusCard({ reference }: { reference: string }) {
     void load();
     return () => {
       active = false;
+      window.clearTimeout(timer);
       controller.abort();
     };
   }, [attempt, reference, validReference]);

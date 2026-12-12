@@ -22,5 +22,6 @@ cp -R package.json package-lock.json tsconfig.json next.config.ts app public wor
 )
 mkdir -p "$build/rexon/heroku"
 cp -R "$stage/dist" "$build/rexon/"
-cp heroku/{hotel,postgres,start}.mjs heroku/schema.sql "$build/rexon/heroku/"
+cp heroku/{hotel,postgres,start,gmail}.mjs heroku/{schema.sql,package.json,package-lock.json} "$build/rexon/heroku/"
+npm ci --prefix "$build/rexon/heroku" --omit=dev --ignore-scripts --no-fund --no-audit
 printf '%s\n' 'web: node rexon/heroku/start.mjs' > "$build/Procfile"

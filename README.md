@@ -3,9 +3,9 @@
 A hotel website and direct booking app for Rexon Residency in Kattappana, Kerala. It uses the Next.js App Router, React, TypeScript, and a Cloudflare Worker with D1.
 
 - Guest pages cover rooms, a photo gallery, nearby attractions, and directions.
-- The booking flow checks inventory by date and uses Razorpay-hosted checkout.
+- Guests check availability and pay in Razorpay Standard Checkout on the booking page.
 - Staff can change room counts, block dates, and view reservations at `/admin`.
-- Confirmed payments can trigger a booking notification through Resend.
+- Verified payments trigger separate guest confirmations and hotel alerts through Gmail on Heroku or Resend on the Worker.
 
 ## Run locally
 
@@ -33,7 +33,11 @@ Checkout is off by default. For live booking, configure the following in the Wor
 | `BOOKING_NOTIFICATION_EMAIL` | Inbox for paid booking notices |
 | `BOOKING_ENABLED` | Set to `true` once the preceding values are ready |
 
-Subscribe the Razorpay webhook to `payment_link.paid`, `payment_link.expired`, and `payment_link.cancelled`. Add date blocks for existing reservations before opening online checkout.
+Set payment capture to automatic. Subscribe the Razorpay webhook at `/api/booking/webhook` to `payment.captured` and `order.paid`. Use a separate random webhook secret. Add date blocks for existing reservations before opening online checkout.
+
+The server holds one room for 20 minutes, calculates the INR amount in paise and creates one Razorpay order per booking reference. Checkout signatures and webhook signatures are checked separately. Only a captured payment matching the stored order, currency and amount confirms a reservation. The host rechecks pending orders every minute. Late captures for released rooms and amount discrepancies go to staff review. Review those reservations in the dashboard before assigning a room or arranging a refund.
+
+On Heroku, set `REXON_BOOKING_NOTIFICATION_EMAIL` to the hotel Gmail address and `REXON_GMAIL_APP_PASSWORD` to a dedicated Google app password. Gmail replaces the two Resend settings. Enter the Razorpay keys and webhook secret with the `REXON_` prefix and use `REXON_BOOKING_ENABLED=true` to open checkout after setup. The server checks access to Gmail and Razorpay at startup. Phone reservations remain available if authentication fails. Failed confirmations retry independently for up to 23 hours. SMTP acceptance does not guarantee delivery to the inbox.
 
 ## Guest website
 

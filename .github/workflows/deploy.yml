@@ -24,6 +24,8 @@ jobs:
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm ci --prefix heroku --omit=dev --ignore-scripts --no-fund --no-audit
+          npm test --prefix heroku
           bash -n bin/compile
           bash -n heroku/compile
           for module in heroku/*.mjs; do node --check "$module"; done

@@ -24,6 +24,17 @@ CREATE TABLE IF NOT EXISTS rexon.bookings (
 CREATE INDEX IF NOT EXISTS bookings_room_stay_ix
   ON rexon.bookings (room, status, check_in, check_out);
 
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS order_id text,
+  ADD COLUMN IF NOT EXISTS payment_check_at bigint;
+CREATE UNIQUE INDEX IF NOT EXISTS bookings_order_ix ON rexon.bookings(order_id);
+
+-- Staff and guest messages can be accepted or retried independently.
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS guest_email_first_attempt_at bigint,
+  ADD COLUMN IF NOT EXISTS guest_email_retry_at bigint,
+  ADD COLUMN IF NOT EXISTS guest_email_sent_at bigint;
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)

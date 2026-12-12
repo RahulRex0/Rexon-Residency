@@ -1,6 +1,7 @@
 import { timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import worker from '../dist/server/index.js';
+import worker, { reconcileBookings, retryBookingEmails } from '../dist/server/index.js';
+import { createGmailSender } from './gmail.mjs';
 import { createDatabase, migrate } from './postgres.mjs';
 
 // Pass only the hotel's settings to the Worker on the shared dyno.
@@ -43,6 +44,53 @@ export async function createHotel(pool, origin) {
   await migrate(pool);
   const env = { DB: createDatabase(pool), PUBLIC_SITE_ORIGIN: base, timingSafeEqual };
   for (const key of settings) env[key] = process.env['REXON_' + key];
+  if (process.env.REXON_GMAIL_APP_PASSWORD) {
+    try {
+      env.sendBookingEmail = createGmailSender(env.BOOKING_NOTIFICATION_EMAIL, process.env.REXON_GMAIL_APP_PASSWORD);
+    } catch {
+      env.BOOKING_ENABLED = 'false';
+      console.error('Check the hotel Gmail settings. New online reservations are paused.');
+    }
+  }
+
+  // Authenticate from the actual dyno before offering payment. Never delay Study AI's boot.
+  if (env.BOOKING_ENABLED === 'true' && env.RAZORPAY_KEY_ID && env.RAZORPAY_KEY_SECRET) {
+    env.BOOKING_ENABLED = 'false';
+    const check = async () => {
+      try {
+        if (env.sendBookingEmail) await env.sendBookingEmail.verify();
+        const response = await fetch('https://api.razorpay.com/v1/orders?count=1', {
+          headers: { Authorization: 'Basic ' + btoa(env.RAZORPAY_KEY_ID + ':' + env.RAZORPAY_KEY_SECRET) },
+          redirect: 'error', signal: AbortSignal.timeout(8000),
+        });
+        await response.body?.cancel();
+        if (!response.ok) throw new Error();
+        env.BOOKING_ENABLED = 'true';
+      } catch {
+        console.error('Razorpay or email authentication unavailable. Phone booking remains active.');
+        setTimeout(check, 300_000).unref();
+      }
+    };
+    void check();
+  }
+
+  // One periodic pass per dyno, with all retry and payment state kept in Postgres.
+  if (env.RAZORPAY_KEY_ID || env.sendBookingEmail || env.RESEND_API_KEY) {
+    let running = false;
+    const tick = async () => {
+      if (running) return;
+      running = true;
+      try {
+        await reconcileBookings(env);
+        await retryBookingEmails(env);
+      } catch {
+        console.error('Hotel reservation reconciliation will retry.');
+      } finally {
+        running = false;
+      }
+    };
+    setInterval(tick, 60_000).unref();
+  }
 
   return async function hotel(req, res) {
     try {

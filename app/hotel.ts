@@ -11,7 +11,7 @@ export const rooms = {
     height: 933,
     alt: "Deluxe AC room with a king-size bed and orange curtains",
     description: "Air conditioning, a flat-screen TV and a private shower.",
-    rate: 1700,
+    rate: 1760,
   },
   "non-ac": {
     id: "non-ac",
@@ -22,7 +22,7 @@ export const rooms = {
     height: 960,
     alt: "Deluxe non-AC room with a king-size bed, red wall and ceiling fan",
     description: "A ceiling fan, a flat-screen TV and a private shower.",
-    rate: 1200,
+    rate: 1260,
   },
 } as const;
 
