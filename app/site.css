@@ -349,7 +349,6 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
 .gallery-link img { width: 100%; height: 100%; object-fit: cover; transition: transform .45s; }
 .gallery-link:hover img { transform: scale(1.05); }
 .gallery-night img { object-position: center 60%; }
-.gallery-orange img { object-position: center 77%; }
 .split { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 7%; }
 .landscape-print { isolation: isolate; background: var(--wine); }
 .landscape-print img { width: 100%; filter: grayscale(1) contrast(1.15); mix-blend-mode: screen; }

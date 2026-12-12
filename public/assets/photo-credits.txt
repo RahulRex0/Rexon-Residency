@@ -15,9 +15,6 @@ Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
 Double room with patterned wall (gallery-patterned.webp)
 Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
 
-Double room with orange wall (gallery-orange.webp)
-Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
-
 Double room with purple bedspread (gallery-purple.webp)
 Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
 
@@ -28,12 +25,6 @@ Guest room hallway (gallery-hall.webp)
 Booking.com · https://www.booking.com/hotel/in/rexon-residency.en-gb.html
 
 Guest bathroom (gallery-bath.webp)
-Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
-
-Entrance ramp in daylight (gallery-entrance.webp)
-Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
-
-Single bed by the window (gallery-single.webp)
 Google Hotels · https://www.google.co.in/travel/hotels/entity/CgoIhIWq1aS_xKxGEAE/photos?hl=en
 
 The panoramic landscape (idukki.webp) is an AI-generated illustration inspired by the Idukki hills and reservoir. It is not a view from the hotel.

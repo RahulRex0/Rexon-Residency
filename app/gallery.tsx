@@ -11,20 +11,17 @@ const photos = [
   { file: "room-twin", caption: "Deluxe Twin Room with two separate beds" },
   { file: "room-red", caption: "Double room with a red wall" },
   { file: "gallery-patterned", caption: "Double room with a patterned wall" },
-  { file: "gallery-orange", caption: "Double room with an orange wall" },
   { file: "gallery-purple", caption: "Double room with a purple bedspread" },
   { file: "gallery-night", caption: "Entrance and lights at night" },
   { file: "gallery-hall", caption: "Guest room hallway" },
   { file: "gallery-bath", caption: "Guest bathroom" },
-  { file: "gallery-entrance", caption: "Entrance ramp in daylight" },
-  { file: "gallery-single", caption: "Single bed by the window" },
 ] as const;
 
 const standardThumbnailSizes = "(max-width: 540px) 48vw, 25vw";
 
 const thumbnails = [
   {
-    index: 4,
+    file: "gallery-patterned",
     className: "gallery-link gallery-feature",
     width: 1050,
     height: 1400,
@@ -34,7 +31,7 @@ const thumbnails = [
     label: "Enlarge the double room with a patterned wall",
   },
   {
-    index: 7,
+    file: "gallery-night",
     className: "gallery-link gallery-night",
     width: 870,
     height: 1400,
@@ -44,7 +41,7 @@ const thumbnails = [
     label: "Enlarge the entrance at night",
   },
   {
-    index: 6,
+    file: "gallery-purple",
     className: "gallery-link",
     width: 1400,
     height: 932,
@@ -54,7 +51,7 @@ const thumbnails = [
     label: "Enlarge the double room with a purple bedspread",
   },
   {
-    index: 8,
+    file: "gallery-hall",
     className: "gallery-link gallery-hall",
     width: 1050,
     height: 1400,
@@ -64,14 +61,14 @@ const thumbnails = [
     label: "Enlarge the guest hallway",
   },
   {
-    index: 5,
-    className: "gallery-link gallery-orange",
-    width: 1050,
-    height: 1400,
+    file: "room-twin",
+    className: "gallery-link",
+    width: 960,
+    height: 1280,
     smallWidth: 450,
     sizes: standardThumbnailSizes,
-    alt: "Bed beside an orange wall",
-    label: "Enlarge the orange room",
+    alt: "Two separate beds in the Deluxe Twin Room",
+    label: "Enlarge the Deluxe Twin Room",
   },
 ] as const;
 
@@ -121,14 +118,16 @@ export default function Gallery() {
         </header>
         <div className="gallery-grid">
           {thumbnails.map((thumbnail) => {
-            const { file } = photos[thumbnail.index];
+            const { file } = thumbnail;
+            const index = photos.findIndex((photo) => photo.file === file);
+            if (index < 0) return null;
             return (
               <a
                 className={thumbnail.className}
                 key={file}
                 href={`/assets/${file}.webp`}
                 aria-label={thumbnail.label}
-                onClick={(event) => openThumbnail(event, thumbnail.index)}
+                onClick={(event) => openThumbnail(event, index)}
               >
                 <img
                   src={`/assets/${file}-small.webp`}
