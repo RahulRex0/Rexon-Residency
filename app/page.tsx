@@ -82,8 +82,11 @@ export default function HomePage() {
 
         <section className="rooms content section" id="rooms" aria-labelledby="rooms-title">
           <header className="section-heading">
-            <p className="eyebrow">Accommodation</p>
-            <h2 id="rooms-title">Our rooms</h2>
+            <div>
+              <p className="eyebrow">Stay at Rexon</p>
+              <h2 id="rooms-title">Our rooms</h2>
+            </div>
+            <p className="twin-note">Prefer separate beds? <a href={phoneLink}>Ask about our Deluxe Twin Room</a>.</p>
           </header>
           <div className="room-grid">
             {Object.values(rooms).map(room => (
@@ -98,18 +101,19 @@ export default function HomePage() {
                 <p>{room.description}</p>
                 <div className="room-rate">
                   <span><strong>{currency.format(room.rate)}</strong> / night</span>
-                  <a className="text-link" href={`/book?room=${room.id}`} aria-label={`Book ${room.label}`}>
-                    Book room <Icon name="external" size={17} />
+                  <a className="button button-outline" href={`/book?room=${room.id}`} aria-label={`Book ${room.label}`}>
+                    Book room
                   </a>
                 </div>
               </article>
             ))}
           </div>
-          <p className="twin-note">Prefer separate beds? <a href={phoneLink}>Call about our Deluxe Twin Room</a>.</p>
         </section>
         <Gallery />
         <section className="nearby content section split" id="nearby" aria-labelledby="nearby-title">
-          <img src="/assets/kerala.webp" alt="" width="1122" height="1402" loading="lazy" />
+          <div className="landscape-print">
+            <img src="/assets/kerala.webp" alt="" width="1122" height="1402" loading="lazy" />
+          </div>
           <div>
             <p className="eyebrow">Nearby attractions</p>
             <h2 id="nearby-title">Explore Idukki</h2>
@@ -118,7 +122,7 @@ export default function HomePage() {
                 <li key={attraction.name}>
                   <a href={attraction.map} rel="noopener" target="_blank" aria-label={`View ${attraction.name} on Google Maps`}>
                     <div><h3>{attraction.name}</h3><p>{attraction.description}</p></div>
-                    <Icon name="external" />
+                    <Icon name="pin" />
                   </a>
                 </li>
               ))}
@@ -137,7 +141,7 @@ export default function HomePage() {
             <p>Look for the Rooms sign above the entrance ramp.</p>
             <div className="actions">
               <a className="button button-dark" href={directionsUrl} target="_blank" rel="noopener">
-                Get directions <Icon name="external" size={17} />
+                <Icon name="pin" size={18} /> Get directions
               </a>
               <a className="call" href={phoneLink}><Icon name="phone" size={17} />{phone}</a>
             </div>

@@ -17,7 +17,7 @@ export default function SiteHeader({ home = false }: { home?: boolean }) {
   const toggle = useRef<HTMLButtonElement>(null);
 
   return (
-    <header className={"masthead" + (home ? " overlay" : "")} onKeyDown={event => {
+    <header className="masthead" onKeyDown={event => {
       if (expanded && event.key === "Escape") {
         setExpanded(false);
         toggle.current?.focus();
@@ -41,7 +41,7 @@ export default function SiteHeader({ home = false }: { home?: boolean }) {
           <a className="call" href={phoneLink} aria-label={`Call ${phone}`}>
             <Icon name="phone" size={17} /><span>{phone}</span>
           </a>
-          {home && <a className="button reserve" href="/book">Book now <Icon name="external" size={17}/></a>}
+          {home && <a className="button reserve" href="/book"><Icon name="calendar" size={18}/> Book now</a>}
         </div>
       </div>
     </header>

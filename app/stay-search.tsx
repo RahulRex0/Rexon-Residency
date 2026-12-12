@@ -108,7 +108,7 @@ export default function StaySearch() {
         </select>
         <Icon name="down" size={17} />
       </label>
-      <button className="button button-dark search-submit" type="submit">Check rates &amp; book<Icon name="right" /></button>
+      <button className="button button-dark search-submit" type="submit"><Icon name="search" /> Check rates</button>
       <dialog ref={dialog} aria-labelledby="pick-date" onClose={() => setPicker(null)}
         onClick={event => { if (event.currentTarget === event.target) dialog.current?.close(); }}>
         {picker && <Calendar key={picker} value={picker === "in" ? arrival : departure}

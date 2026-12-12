@@ -1,7 +1,7 @@
 const paths = {
-  right: "M3 12h18m-7-7 7 7-7 7",
-  left: "M21 12H3m7-7-7 7 7 7",
-  external: "M5 19 19 5M6 5h13v13",
+  right: "m9 5 7 7-7 7",
+  left: "m15 5-7 7 7 7",
+  search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0ZM16 16l5.5 5.5",
   down: "m6 9 6 6 6-6",
   close: "m5 5 14 14M19 5 5 19",
   menu: "M2 7h20M2 16h20",
@@ -23,15 +23,19 @@ export function Icon({ name, size = 20 }: { name: keyof typeof paths; size?: num
   </svg>;
 }
 
+export function Wordmark() {
+  return (
+    <span className="wordmark">
+      <span className="rexon">Rexon</span>{" "}
+      <span className="residency">Residency</span>
+    </span>
+  );
+}
+
 export function Brand() {
   return (
     <a className="brand" href="/" aria-label="Rexon Residency home">
-      <svg width="58" height="46" viewBox="0 0 60 46" fill="none" stroke="currentColor"
-        strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M2 33 21 15l22 22M15 21l7 3 2-5M28 21l8-8 22 21M31 18l6 3 3-4M32 25l5-4M12 33l9-9 10 10M41 26l11 10" />
-        <path d="M5 37q13-6 26 0t22 0M13 40q7-2.6 16 1t15 1M25 16a7 7 0 0 1 12-7M30 1v3m-8 0 2 2m-7 3 3 1m18-6-2 2m7 3-3 1" />
-      </svg>
-      <span>Rexon<small>Residency</small></span>
+      <Wordmark />
     </a>
   );
 }

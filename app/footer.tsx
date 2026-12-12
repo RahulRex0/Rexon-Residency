@@ -8,7 +8,7 @@ export function Footer() {
         <Brand />
         <a href={phoneLink} className="call"><Icon name="phone" size={17} />{phone}</a>
         <a href="/assets/photo-credits.txt">Photo credits</a>
-        <a className="back-top" href="#top">Back to top <Icon name="right" size={16} /></a>
+        <a className="back-top" href="#top">Back to top</a>
       </div>
     </footer>
   );

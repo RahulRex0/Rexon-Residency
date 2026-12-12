@@ -535,7 +535,7 @@ export default function Booking() {
           <h1>{view.kind === 'status' ? 'Your booking'
             : view.kind === 'form' && !view.options.online ? 'Reserve by phone' : 'Book your stay'}</h1>
         </div>
-        {view.kind === 'form' && <a className="booking-return" href="/#rooms">← Back to rooms</a>}
+        {view.kind === 'form' && <a className="booking-return" href="/#rooms">Back to rooms</a>}
       </header>
       {view.kind === 'loading' && (
         <section className="booking-card booking-message" aria-label="Booking availability" role="status">

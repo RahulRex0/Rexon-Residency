@@ -116,7 +116,7 @@ export default function Gallery() {
             hidden={!supportsDialog}
             onClick={(event) => openPhoto(0, event.currentTarget)}
           >
-            View all {photos.length} photos <Icon name="right" size={18} />
+            <Icon name="gallery" size={18} /> View all {photos.length} photos
           </button>
         </header>
         <div className="gallery-grid">
