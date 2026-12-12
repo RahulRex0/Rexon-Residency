@@ -36,15 +36,28 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
   const origin = 'https://rexon.example';
   const env = { DB, timingSafeEqual, ADMIN_USERNAME: 'staff', ADMIN_PASSWORD: 'test-only' };
   const authorization = 'Basic ' + btoa(env.ADMIN_USERNAME + ':' + env.ADMIN_PASSWORD);
-  async function request(path, method = 'GET', body, headers = {}) {
+  async function dispatch(req) {
     const tasks = [];
     const ctx = { waitUntil: promise => tasks.push(promise) };
-    const response = await worker.fetch(new Request(origin + '/api/' + path, {
-      method, body: JSON.stringify(body),
-      headers: { origin, authorization, 'Content-Type': 'application/json', ...headers },
-    }), env, ctx);
+    const response = await worker.fetch(req, env, ctx);
     while (tasks.length) await Promise.all(tasks.splice(0));
     return response;
+  }
+  function request(path, method = 'GET', body, headers = {}) {
+    return dispatch(new Request(origin + '/api/' + path, {
+      method, body: JSON.stringify(body),
+      headers: { origin, authorization, 'Content-Type': 'application/json', ...headers },
+    }));
+  }
+  const guestGet = (path, headers) => dispatch(new Request(origin + path, { headers }));
+  const bookingStatus = (reference, headers) => guestGet('/api/booking/status?reference=' + reference, headers);
+  async function assertStatusOnly(reference, headers, status) {
+    const response = await bookingStatus(reference, headers);
+    assert.equal(response.status, 200);
+    const result = await response.json();
+    assert.equal(result.status, status);
+    assert.notEqual(result.showConfirmation, true);
+    assert.equal(response.headers.get('set-cookie'), null);
   }
   const overview = async () => (await request('admin/availability')).json();
   const availability = async dates =>
@@ -209,6 +222,84 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     }
   });
 
+  await t.test('only the paying browser can see the confirmation page, once per captured booking', async testCase => {
+    const { messages, payments, payment, verify, orderId } = mockCheckout(testCase, 'Confirmation');
+    const dates = { room: 'ac', checkIn: '2099-02-11', checkOut: '2099-02-13' };
+    const key = { 'Idempotency-Key': randomUUID() };
+    const checkout = await request('bookings', 'POST', { ...guest, ...dates }, key);
+    assert.equal(checkout.status, 201);
+    const { reference } = await checkout.json();
+    payments.length = 0;
+    await assertStatusOnly(reference, key, 'pending');
+    payments.push({ ...payment, id: 'pay_unsuccessful', status: 'failed', captured: false });
+    await assertStatusOnly(reference, key, 'pending');
+    assert.equal(messages.length, 0);
+    payments.push(payment);
+    assert.equal((await verify(reference)).status, 200);
+    await assertStatusOnly(reference, undefined, 'confirmed'); // A guest following the email link.
+    await assertStatusOnly(reference, { 'Idempotency-Key': randomUUID() }, 'confirmed');
+
+    // A legacy record marked confirmed without both Razorpay IDs is ineligible.
+    for (const [order, paid] of [[null, payment.id], [orderId, null]]) {
+      await pool.query('UPDATE rexon.bookings SET order_id = $2, payment_id = $3 WHERE reference = $1',
+        [reference, order, paid]);
+      await assertStatusOnly(reference, key, 'confirmed');
+    }
+    await pool.query('UPDATE rexon.bookings SET order_id = $2, payment_id = $3 WHERE reference = $1',
+      [reference, orderId, payment.id]);
+
+    function assertRedirect(response, destination) {
+      assert.equal(response.status, 303);
+      assert.equal(new URL(response.headers.get('location'), origin).href, origin + destination);
+      assert.match(response.headers.get('cache-control'), /no-store/i);
+    }
+    const path = '/booking-confirmed';
+    for (const suffix of ['', '/', '?reference=' + reference, '.html', '.html/', '.html?reference=' + reference]) {
+      assertRedirect(await guestGet(path + suffix), '/book');
+    }
+    const status = await bookingStatus(reference, key);
+    assert.equal((await status.json()).showConfirmation, true);
+    const setCookie = status.headers.get('set-cookie');
+    for (const attribute of ['Path=' + path, 'HttpOnly', 'Secure', 'SameSite=Strict']) {
+      assert.ok(setCookie.split(/;\s*/).includes(attribute), 'Expected cookie attribute ' + attribute);
+    }
+    const cookie = setCookie.split(';')[0];
+    assertRedirect(await guestGet(path, { cookie: cookie + 'invalid' }), '/book');
+    assertRedirect(await guestGet(path + '?reference=' + reference, { cookie }), '/book');
+    // Status must still be confirmed at page load, even with a valid cookie.
+    await pool.query("UPDATE rexon.bookings SET status = 'cancelled' WHERE reference = $1", [reference]);
+    assertRedirect(await guestGet(path, { cookie }), '/book');
+    await pool.query("UPDATE rexon.bookings SET status = 'confirmed', confirmation_issued_at = 0 WHERE reference = $1",
+      [reference]);
+    assertRedirect(await guestGet(path, { cookie }), '/book');
+    const freshCookie = (await bookingStatus(reference, key)).headers.get('set-cookie').split(';')[0];
+    assert.notEqual(freshCookie, cookie);
+    assertRedirect(await guestGet(path, { cookie }), '/book');
+    assert.equal((await readBooking(reference)).confirmation_shown_at, null);
+
+    // Parallel navigations must not generate two purchase views.
+    const load = () => guestGet(path, { cookie: freshCookie });
+    const responses = await Promise.all([load(), load()]);
+    assert.deepEqual(responses.map(r => r.status).sort(), [200, 303]);
+    const page = responses.find(r => r.status === 200);
+    assert.match(page.headers.get('cache-control'), /private/i);
+    assert.match(page.headers.get('cache-control'), /no-store/i);
+    assert.match(page.headers.get('x-robots-tag'), /noindex/i);
+    const html = await page.text();
+    for (const privateValue of [guest.email, guest.guestName, orderId, payment.id, freshCookie.split('=')[1]]) {
+      assert.equal(html.includes(privateValue), false);
+    }
+    const meta = html.match(/<meta name="rexon-confirmation" content="([^"]+)"/);
+    assert.ok(meta, 'Expected server-rendered booking details');
+    assert.deepEqual(JSON.parse(decodeURIComponent(meta[1])), { status: 'confirmed', reference, ...dates, total: 3520 });
+    const fallback = '/book?reference=' + reference;
+    assertRedirect(responses.find(r => r.status === 303), fallback);
+    assertRedirect(await load(), fallback);
+    assert.ok((await readBooking(reference)).confirmation_shown_at);
+    await assertStatusOnly(reference, key, 'confirmed');
+    assert.deepEqual(messages.map(m => m.to).sort(), [guest.email, env.BOOKING_NOTIFICATION_EMAIL].sort());
+  });
+
   await t.test('webhooks confirm without a browser and Gmail retries only the failed message after 24h', async testCase => {
     const { webhook, messages } = mockCheckout(testCase, 'Webhook');
     const attempts = [];
@@ -274,6 +365,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
       [reference, Math.floor(Date.now() / 1000) - 60]);
     await reconcileBookings(env);
     assert.equal((await readBooking(reference)).status, 'expired');
+    await assertStatusOnly(reference, key, 'expired');
     const retry = await request('bookings', 'POST', body, key);
     assert.equal(retry.status, 409);
     const expired = await retry.json();
@@ -291,6 +383,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal((await webhook('payment.captured')).status, 200);
     assert.equal((await webhook('order.paid')).status, 200);
     assert.equal((await readBooking(reference)).status, 'payment_review');
+    await assertStatusOnly(reference, key, 'payment_review');
     assertReviewAlert(messages, reference, payment, body);
   });
 

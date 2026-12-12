@@ -42,6 +42,14 @@ ALTER TABLE rexon.bookings
   ADD COLUMN IF NOT EXISTS review_email_retry_at bigint,
   ADD COLUMN IF NOT EXISTS review_email_sent_at bigint;
 
+-- A short-lived browser handoff and a durable, single-use confirmation page.
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS confirmation_token text,
+  ADD COLUMN IF NOT EXISTS confirmation_issued_at bigint,
+  ADD COLUMN IF NOT EXISTS confirmation_shown_at bigint;
+CREATE UNIQUE INDEX IF NOT EXISTS bookings_confirmation_ix ON rexon.bookings(confirmation_token)
+  WHERE confirmation_token IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)

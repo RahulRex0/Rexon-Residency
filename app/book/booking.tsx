@@ -140,6 +140,20 @@ function reserveReference(reference: string) {
   window.history.replaceState(window.history.state, '', url);
 }
 
+// Carry the checkout key across the UPI handoff in this tab only. A guest with
+// storage disabled can still see and revisit the normal booking status.
+function checkoutKey(reference: string, update?: string | null) {
+  try {
+    const name = 'rexon-checkout/' + reference;
+    if (update === null) sessionStorage.removeItem(name);
+    else if (update) sessionStorage.setItem(name, update);
+    else if (navigator.cookieEnabled) return sessionStorage.getItem(name);
+  } catch {
+    // Storage may be unavailable in a private browser.
+  }
+  return null;
+}
+
 type Availability =
   | { kind: 'idle' }
   | { kind: 'checking' | 'unavailable' | 'error'; message: string }
@@ -281,6 +295,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       const timeout = holdUntil - Math.ceil(Date.now() / 1000);
       if (timeout <= 0) throw new Error('The room hold has ended. Check your booking status before trying again.');
       // A reload during a UPI app handoff should show this booking's status.
+      checkoutKey(reference, key);
       reserveReference(reference);
       const payment = await new Promise<Payment>((resolve, reject) => {
         const checkout = new Razorpay({
@@ -548,7 +563,9 @@ function StatusCard({ reference }: { reference: string }) {
     async function load() {
       try {
         const query = new URLSearchParams({ reference });
-        const result = await api('/api/booking/status?' + query, fallback, controller);
+        const key = checkoutKey(reference);
+        const result = await api('/api/booking/status?' + query, fallback, controller,
+          key ? { headers: { 'Idempotency-Key': key } } : undefined);
         const checkIn = parseDate(result.checkIn);
         const checkOut = parseDate(result.checkOut);
         if (!isStatus(result.status) || !isRoom(result.room) || !checkIn || !checkOut || checkOut <= checkIn ||
@@ -557,6 +574,13 @@ function StatusCard({ reference }: { reference: string }) {
           throw new Error(fallback);
         }
         if (!active) return;
+        if (key && result.status !== 'pending') {
+          checkoutKey(reference, null);
+          if (result.status === 'confirmed' && result.showConfirmation === true) {
+            window.location.replace('/booking-confirmed');
+            return;
+          }
+        }
         setBooking({ status: result.status, room: result.room, checkIn, checkOut, total: result.total, reference: result.reference });
         setError('');
         if (result.status === 'pending' && retries < 5) {

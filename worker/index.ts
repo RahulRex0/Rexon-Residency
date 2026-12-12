@@ -32,6 +32,10 @@ interface Stay {
 
 interface Booking {
   reference: string;
+  idempotency_key: string;
+  confirmation_token: string | null;
+  confirmation_issued_at: number | null;
+  confirmation_shown_at: number | null;
   room: RoomType;
   check_in: string;
   check_out: string;
@@ -567,7 +571,24 @@ export async function retryBookingEmails(env: Env) {
   for (const booking of results) await notifyBooking(env, booking);
 }
 
-async function bookingStatus(url: URL, env: Env, ctx: ExecutionContext) {
+const confirmationPath = '/booking-confirmed';
+const confirmationCookie = '__Secure-rexon-confirmation';
+const confirmationLifetime = 15 * 60;
+
+function publicDetails(booking: Booking) {
+  return {
+    reference: booking.reference, status: booking.status, room: booking.room,
+    checkIn: booking.check_in, checkOut: booking.check_out, total: booking.amount_paise / 100,
+  };
+}
+
+function paidBooking(booking: Booking) {
+  // Only refreshBooking can confirm a captured, matching, unrefunded payment.
+  return booking.status === 'confirmed' && orderId.test(booking.order_id ?? '') &&
+    paymentId.test(booking.payment_id ?? '');
+}
+
+async function bookingStatus(request: Request, url: URL, env: Env, ctx: ExecutionContext) {
   const reference = url.searchParams.get('reference') || '';
   let booking = uuid.test(reference) ? await getBooking(env, reference) : null;
   if (!booking) return error('Booking reference not found.', 404);
@@ -584,10 +605,67 @@ async function bookingStatus(url: URL, env: Env, ctx: ExecutionContext) {
   ctx.waitUntil(notifyBooking(env, booking));
   const status = booking.status === 'expired' && (booking.capture_reported_at != null || booking.awaiting_capture)
     ? 'payment_review' : booking.status;
-  return json({
-    reference, status, room: booking.room, checkIn: booking.check_in,
-    checkOut: booking.check_out, total: booking.amount_paise / 100,
-  });
+  const details = { ...publicDetails(booking), status };
+  const key = request.headers.get('Idempotency-Key');
+  // Only the tab that opened checkout knows this key. Email links and ordinary
+  // booking lookups keep the status view without generating a purchase visit.
+  if (key && key === booking.idempotency_key && paidBooking(booking) && booking.confirmation_shown_at == null) {
+    const now = Math.floor(Date.now() / 1000);
+    const token = booking.confirmation_token && (booking.confirmation_issued_at ?? 0) > now - confirmationLifetime
+      ? booking.confirmation_token : crypto.randomUUID();
+    const issued = await env.DB.prepare(`
+      UPDATE bookings SET confirmation_token = ?, confirmation_issued_at = ?
+      WHERE reference = ? AND status = 'confirmed' AND confirmation_shown_at IS NULL
+        AND (confirmation_token IS NULL OR confirmation_token = ? OR confirmation_issued_at <= ?)
+    `).bind(token, now, reference, token, now - confirmationLifetime).run();
+    if (issued.meta.changes) {
+      const response = json({ ...details, showConfirmation: true });
+      response.headers.set('Set-Cookie', confirmationCookie + '=' + token +
+        '; Path=' + confirmationPath + '; Max-Age=' + confirmationLifetime + '; HttpOnly; Secure; SameSite=Strict');
+      return response;
+    }
+  }
+  return json(details);
+}
+
+async function confirmationPage(request: Request, url: URL, env: Env) {
+  const headers = {
+    'Cache-Control': 'private, no-store',
+    'X-Robots-Tag': 'noindex, nofollow',
+    'Referrer-Policy': 'no-referrer',
+  };
+  const redirect = (location = '/book') => new Response(null, { status: 303, headers: { ...headers, Location: location } });
+  // Never send the public Next.js export for a direct visit or alternate URL.
+  if (request.method !== 'GET' || url.pathname !== confirmationPath || url.search || !env.DB) return redirect();
+  const cookie = request.headers.get('Cookie')?.split(';').map(value => value.trim())
+    .find(value => value.startsWith(confirmationCookie + '='));
+  const token = cookie?.slice(confirmationCookie.length + 1);
+  if (!token || !uuid.test(token)) return redirect();
+  const now = Math.floor(Date.now() / 1000);
+  const booking = await env.DB.prepare(`
+    SELECT * FROM bookings WHERE confirmation_token = ? AND confirmation_issued_at > ?
+  `).bind(token, now - confirmationLifetime).first<Booking>();
+  if (!booking || !paidBooking(booking)) return redirect();
+  const statusUrl = '/book?reference=' + encodeURIComponent(booking.reference);
+  if (booking.confirmation_shown_at != null) return redirect(statusUrl);
+
+  const page = serveAsset(new Request(url.href), confirmationPath, false);
+  const html = await page.text();
+  if (!page.ok || !html.includes('</head>')) return redirect(statusUrl);
+  // Claim once, even for simultaneous navigations. Never include names,
+  // addresses, payment identifiers or the handoff token in this document.
+  const claimed = await env.DB.prepare(`
+    UPDATE bookings SET confirmation_shown_at = ?
+    WHERE reference = ? AND confirmation_token = ? AND confirmation_shown_at IS NULL
+      AND status = 'confirmed' AND order_id = ? AND payment_id = ?
+  `).bind(now, booking.reference, token, booking.order_id, booking.payment_id).run();
+  if (!claimed.meta.changes) return redirect(statusUrl);
+  const data = encodeURIComponent(JSON.stringify(publicDetails(booking)));
+  const document = html.replace('</head>', '<meta name="rexon-confirmation" content="' + data + '"></head>');
+  const responseHeaders = new Headers(page.headers);
+  responseHeaders.delete('ETag');
+  for (const [name, value] of Object.entries(headers)) responseHeaders.set(name, value);
+  return new Response(document, { headers: responseHeaders });
 }
 
 async function verifyCheckout(request: Request, env: Env, ctx: ExecutionContext) {
@@ -821,6 +899,7 @@ export default {
     const path = url.pathname;
     const method = request.method;
     try {
+      if (/^\/booking-confirmed(?:\.html)?\/?$/.test(path)) return await confirmationPage(request, url, env);
       const staffPage = /^\/admin(?:\.html)?\/?$/.test(path);
       const staffApi = path === '/api/admin' || path.startsWith('/api/admin/');
       if (staffPage || staffApi) {
@@ -832,7 +911,7 @@ export default {
         return ['GET', 'HEAD'].includes(method) ? serveAsset(request, path, staffPage) : error('Method not allowed.', 405);
       }
       if (path === '/api/booking/config' && method === 'GET') return json({ enabled: onlineEnabled(env) });
-      if (path === '/api/booking/status' && method === 'GET' && env.DB) return await bookingStatus(url, env, ctx);
+      if (path === '/api/booking/status' && method === 'GET' && env.DB) return await bookingStatus(request, url, env, ctx);
       if (path === '/api/booking/webhook' && method === 'POST') return await webhook(request, env, ctx);
       if (path === '/api/booking/verify' && method === 'POST' && paymentsConfigured(env)) {
         return await verifyCheckout(request, env, ctx);

@@ -49,7 +49,7 @@ function inlineScriptHashes(document) {
 }
 
 const paths = (await exportedAssets(exported)).sort();
-for (const page of ["index.html", "book.html", "admin.html", "404.html"]) {
+for (const page of ["index.html", "book.html", "booking-confirmed.html", "admin.html", "404.html"]) {
   if (!paths.includes(page)) throw new Error("Next.js export is missing " + page);
 }
 

@@ -108,6 +108,9 @@ export async function createHotel(pool, origin) {
       for (const name of ['authorization', 'origin', 'content-type', 'idempotency-key', 'if-none-match', 'x-razorpay-signature']) {
         if (req.headers[name]) headers.set(name, req.headers[name]);
       }
+      if (url.pathname === '/booking-confirmed' && req.headers.cookie) {
+        headers.set('cookie', req.headers.cookie);
+      }
       const response = await worker.fetch(new Request(url, { method, headers, body }), env, context);
       res.writeHead(response.status, Object.fromEntries(response.headers));
       if (response.body && method !== 'HEAD') await pipeline(response.body, res);
