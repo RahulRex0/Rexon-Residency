@@ -294,7 +294,13 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
 .calendar button { display: grid; place-items: center; min-width: 0; width: 100%; max-width: 2.75rem; aspect-ratio: 1; border-radius: 50%; }
 .calendar button:hover:enabled { background: #fae9e9; }
 .calendar button:disabled { opacity: .35; cursor: default; }
-.calendar button[aria-pressed=true]:enabled { color: white; background: var(--red); }
+/* Check-in stays selected even though it cannot be chosen as check-out. */
+.calendar .days button[aria-pressed=true] {
+  background: var(--red);
+  color: var(--white);
+  -webkit-text-fill-color: currentColor;
+  opacity: 1;
+}
 .days { display: grid; grid-template-columns: repeat(7, 1fr); text-align: center; }
 .days span { color: var(--soft-text); font-size: .875rem; margin-bottom: .6rem; }
 

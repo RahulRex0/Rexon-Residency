@@ -9,9 +9,10 @@ const display = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short
 const heading = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
 const weekday = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
 
-function Calendar({ from, until, value, choose, close }: {
-  from: string; until?: string; value: string; choose: (date: string) => void; close: () => void;
+function Calendar({ from, until, arrival, departure, choose, close }: {
+  from: string; until?: string; arrival: string; departure: string; choose: (date: string) => void; close: () => void;
 }) {
+  const value = until ? departure : arrival;
   const [month, setMonth] = useState(() => parseDate((value || from).slice(0, 7) + "-01")!);
   const year = month.getUTCFullYear();
   const index = month.getUTCMonth();
@@ -38,7 +39,8 @@ function Calendar({ from, until, value, choose, close }: {
           const date = prefix + "-" + String(i + 1).padStart(2, "0");
           return (
             <button key={date} type="button" disabled={date < from || (!!until && date > until)}
-              aria-pressed={date === value} aria-label={display.format(parseDate(date)!)}
+              aria-pressed={date === arrival || date === departure} aria-label={display.format(parseDate(date)!)}
+              aria-description={date === arrival ? "Check-in" : date === departure ? "Check-out" : undefined}
               onClick={() => choose(date)}>{i + 1}</button>
           );
         })}
@@ -111,7 +113,7 @@ export default function StaySearch() {
       <button className="button button-dark search-submit" type="submit"><Icon name="search" /> Check rates</button>
       <dialog ref={dialog} aria-labelledby="pick-date" onClose={() => setPicker(null)}
         onClick={event => { if (event.currentTarget === event.target) dialog.current?.close(); }}>
-        {picker && <Calendar key={picker} value={picker === "in" ? arrival : departure}
+        {picker && <Calendar key={picker} arrival={arrival} departure={departure}
           from={picker === "in" ? today : nextDay(arrival >= today ? arrival : today)}
           until={picker === "in" ? undefined : lastDay.toISOString().slice(0, 10)}
           choose={choose} close={() => dialog.current?.close()}/>}
