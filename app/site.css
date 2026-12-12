@@ -252,7 +252,7 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
   margin-top: calc(-1 * var(--overlap));
   min-height: calc(2 * var(--overlap));
   display: grid;
-  grid-template-columns: 1fr 1fr 1.15fr .94fr;
+  grid-template-columns: 1.02fr 1.05fr 1.15fr .85fr minmax(max-content, 1fr);
   align-items: center;
   background: var(--white);
   border-radius: .72rem;
@@ -261,11 +261,11 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
 }
 .search-field {
   display: flex;
-  gap: clamp(.7rem, 1.1vw, 1.3rem);
+  gap: clamp(.625rem, .9vw, 1rem);
   align-items: center;
   text-align: left;
   font-weight: 600;
-  padding: 0 clamp(1.25rem, 2.2vw, 2.5rem);
+  padding: 0 clamp(1rem, 1.4vw, 1.75rem);
   cursor: pointer;
 }
 button.search-field:first-of-type { padding-left: .8rem; }
@@ -499,7 +499,8 @@ address strong { color: var(--ink); }
   .nav-actions .call { width: 2.75rem; height: 2.75rem; border-radius: 50%; border: 1px solid var(--line); }
   .nav-actions .call svg { width: 19px; height: 19px; }
   .nav-actions { gap: .85rem; }
-  .search-field { padding-inline: 1rem; gap: .75rem; }
+  .search-field { padding-inline: .65rem; gap: .5rem; }
+  .search-field small { font-size: .875rem; }
   .search-submit { gap: .6rem; padding-inline: .8rem; font-size: 1rem; }
   .stay-search { padding: 1.15rem; }
   button.search-field:first-of-type { padding-left: .4rem; }
@@ -511,10 +512,9 @@ address strong { color: var(--ink); }
   .hero { --overlap: 3.15rem; }
   .scenes::after { background: linear-gradient(90deg, #2e0b10cc, #320a137d 45%, transparent 90%), linear-gradient(0deg, #16080dab, transparent 50%); }
   .panorama { min-height: clamp(30rem, 60svh, 38rem); }
-  .search-field { padding-inline: .85rem; }
+  .search-field { padding-inline: .75rem; }
   .search-field svg:first-child { width: 22px; }
   .search-field svg:last-child { display: none; }
-  .search-field small { font-size: .875rem; }
   .stay-search { padding: 1rem; }
   .amenities li { font-size: .9375rem; gap: .6rem; }
   .amenities { padding-block: 2.75rem; justify-content: space-between; }
@@ -538,6 +538,7 @@ address strong { color: var(--ink); }
   .links a { display: block; padding-block: .9rem; }
   .links a + a { border-top: 1px solid var(--line); }
   .links a::after { display: none; }
+  .search-field { padding-inline: .4rem; gap: .4rem; }
   .search-submit svg { display: none; }
   .footer-inner { display: grid; grid-template-columns: 1fr auto; justify-items: start; }
   .footer-inner .brand { font-size: 2.25rem; }
@@ -561,10 +562,10 @@ address strong { color: var(--ink); }
   [data-slide="entrance-night"] .hero-copy { transform: translateY(clamp(-2.6rem, 30vw - 9.3rem, -1.85rem)); }
   [data-slide="entrance-night"] .tagline { transform: translateY(-1.1rem); }
   .stay-search { grid-template-columns: 1fr 1fr; gap: .75rem 0; }
-  .search-field { padding: .3rem 1rem; }
+  .search-field { padding: .3rem 1rem; gap: .75rem; }
   .search-field svg:last-child { display: block; }
-  .stay-search label.search-field { border: none; padding-left: .4rem; }
-  .search-submit { min-height: 3.4rem; }
+  label.search-field:first-of-type { border-left: none; padding-left: .4rem; }
+  .search-submit { grid-column: span 2; min-height: 3.4rem; }
   .search-submit svg { display: block; }
   .amenities { display: grid; grid-template-columns: 1fr 1fr; row-gap: 1.6rem; }
   .amenities li { padding-left: 10%; }
@@ -589,9 +590,9 @@ address strong { color: var(--ink); }
   .search-field { padding-inline: .8rem 0; gap: .55rem; font-size: .9375rem; }
   button.search-field:first-of-type { padding-left: 0; }
   button.search-field svg:last-child { display: none; }
-  .stay-search label.search-field { grid-column: span 2; border-top: 1px solid var(--line); padding: .9rem 0 .45rem; }
+  .stay-search label.search-field { grid-column: span 2; border-left: none; border-top: 1px solid var(--line); padding: .9rem 0 .45rem; }
   label.search-field span { display: flex; justify-content: space-between; align-items: center; flex-grow: 1; }
-  .search-submit { grid-column: span 2; min-height: 3.25rem; }
+  .search-submit { min-height: 3.25rem; }
   .amenities { padding-block: 2.2rem; gap: 1.2rem 0; }
   .amenities li { font-size: .875rem; padding-left: .4rem; }
   .amenities svg { width: 23px; }

@@ -45,7 +45,8 @@ On Heroku, set `REXON_BOOKING_NOTIFICATION_EMAIL` to the hotel Gmail address and
 
 Use `https://rexonresidency.company/booking-confirmed` for an exact-match purchase page rule. The checkout tab can open this page once after a verified capture. A 15-minute, path-scoped cookie allows the server to keep booking references out of the URL. Direct visitors go to `/book`. Refreshes during that window and links in confirmation emails use the regular booking status view. If the guest closes the tab or blocks browser storage, a successful reservation can still be recorded without a purchase page view. The page itself does not install a Google tag.
 
-- The homepage planner passes `room`, `checkIn`, and `checkOut` to `/book`. The calendar uses Indian local time. Stays can be 1–365 nights.
+- The homepage planner passes `room`, `checkIn`, `checkOut`, and `guests` to `/book`. The calendar uses Indian local time. Stays can be 1–365 nights.
+- Booking links accept `guests=1`, `guests=2`, or `guests=3`. The planner defaults to two guests. The rate covers one room for any of these counts. Existing reservations without a recorded count keep that field empty.
 - When online booking is off or the service is unavailable, guests can edit their stay, see an estimated price, and call the hotel to confirm availability. When enabled, checkout requires a fresh quote from the Worker.
 - Guest-facing rates and contact details live in `app/hotel.ts`. Keep them aligned with the Worker’s authoritative rates in `worker/index.ts`.
 - All fonts and images are served locally. The opening landscape and destination illustration are AI-generated. The guest-room photos and gallery show the property.

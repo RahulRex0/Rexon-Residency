@@ -100,7 +100,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal((await availability(stay)).available, true);
   });
 
-  const guest = { ...stay, guestName: 'Test Guest', email: 'test@rexon.example', expectedTotal: 3520 };
+  const guest = { ...stay, guests: 2, guestName: 'Test Guest', email: 'test@rexon.example', expectedTotal: 3520 };
   const hmac = (secret, text) => createHmac('sha256', secret).update(text).digest('hex');
   const readBooking = async reference =>
     (await pool.query('SELECT * FROM rexon.bookings WHERE reference = $1', [reference])).rows[0];
@@ -162,6 +162,23 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     }
   }
 
+  await t.test('one to three guests share a room rate and invalid counts cannot create a hold', async testCase => {
+    const { orders } = mockCheckout(testCase, 'Occupancy');
+    const dates = { ...stay, room: 'non-ac', checkOut: '2098-03-12' };
+    for (const guests of [1, 2, 3]) {
+      assert.deepEqual(await availability({ ...dates, guests }), { available: true, nights: 1, total: 1260 });
+    }
+    const path = 'booking/availability?' + new URLSearchParams(dates) + '&guests=';
+    for (const count of ['', '0', '4', '1.5', '02', 'two', '2&guests=1']) {
+      assert.equal((await request(path + count)).status, 400);
+    }
+    for (const guests of [0, 4, 1.5, '2', null, true, [2]]) {
+      assert.equal((await request('bookings', 'POST', { ...guest, guests })).status, 400);
+    }
+    assert.equal(orders.length, 0);
+    assert.deepEqual((await overview()).bookings, []);
+  });
+
   await t.test('one order per hold, verified capture and separate guest and hotel confirmations', async testCase => {
     const { orders, orderId, payment, verify, webhook, messages } = mockCheckout(testCase, 'Checkout');
     assert.equal((await request('booking/config').then(r => r.json())).enabled, true);
@@ -185,6 +202,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal(orders[0].amount, 352000);
     assert.equal(orders[0].currency, 'INR');
     assert.deepEqual(await (await request('bookings', 'POST', guest, key)).json(), session);
+    assert.equal((await request('bookings', 'POST', { ...guest, guests: 3 }, key)).status, 409);
     assert.equal((await request('bookings', 'POST', guest, { 'Idempotency-Key': randomUUID() })).status, 409);
     assert.equal(orders.length, 1);
 
@@ -198,11 +216,12 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal(retryAfterPayment.status, 409);
     assert.equal((await retryAfterPayment.json()).code, 'check_booking');
     assert.equal(orders.length, 1);
-    const summary = { reference, ...stay, status: 'confirmed', total: 3520 };
+    const summary = { reference, ...stay, guests: 2, status: 'confirmed', total: 3520 };
     const status = await (await request('booking/status?reference=' + reference)).json();
     for (const [key, value] of Object.entries(summary)) assert.equal(status[key], value);
     const [record] = (await overview()).bookings;
     assert.equal(record.reference, reference);
+    assert.equal(record.guests, 2);
     assert.equal(record.guestName, guest.guestName);
     assert.equal(record.email, guest.email);
     assert.equal(record.total, 3520);
@@ -215,6 +234,8 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.ok(confirmation.text.includes(origin + '/book?reference=' + reference));
     assert.ok(alert.text.includes(guest.email));
     for (const message of messages) {
+      assert.match(message.text, /Number of guests: 2/);
+      assert.match(message.html, /Number of guests<\/th>\s*<td[^>]*>2<\/td>/);
       assert.match(message.text, /Deluxe Room \(AC\)/);
       assert.match(message.text, /₹3,520/);
       assert.match(message.text, /taxes included/i);
@@ -224,7 +245,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
 
   await t.test('only the paying browser can see the confirmation page, once per captured booking', async testCase => {
     const { messages, payments, payment, verify, orderId } = mockCheckout(testCase, 'Confirmation');
-    const dates = { room: 'ac', checkIn: '2099-02-11', checkOut: '2099-02-13' };
+    const dates = { room: 'ac', checkIn: '2099-02-11', checkOut: '2099-02-13', guests: 3 };
     const key = { 'Idempotency-Key': randomUUID() };
     const checkout = await request('bookings', 'POST', { ...guest, ...dates }, key);
     assert.equal(checkout.status, 201);
@@ -340,15 +361,18 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
 
   await t.test('a closed browser and lost webhook recover a paid Non-AC stay on the timer', async testCase => {
     const { orders, messages } = mockCheckout(testCase, 'Recovered', { amount: 252000 });
-    const response = await request('bookings', 'POST', { ...guest, room: 'non-ac', expectedTotal: 2520 });
+    // A previous version of the booking form did not collect occupancy.
+    const response = await request('bookings', 'POST', { ...guest, guests: undefined, room: 'non-ac', expectedTotal: 2520 });
     assert.equal(response.status, 201);
     const { reference } = await response.json();
     assert.equal(orders[0].amount, 252000);
     await reconcileBookings(env);
     await reconcileBookings(env);
     assert.equal((await readBooking(reference)).status, 'confirmed');
+    assert.equal((await (await bookingStatus(reference)).json()).guests, null);
     assert.equal(messages.length, 2);
     for (const message of messages) {
+      assert.doesNotMatch(message.text, /Number of guests/);
       assert.match(message.text, /Non-AC/);
       assert.match(message.text, /₹2,520/);
     }

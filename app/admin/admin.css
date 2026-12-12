@@ -199,6 +199,7 @@ body:has(.noscript-note) #access-panel {
   display: none;
 }
 
+.admin-table .guest-count,
 .admin-table .guest-email {
   display: block;
   color: var(--soft-text);

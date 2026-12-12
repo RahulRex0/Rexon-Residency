@@ -39,6 +39,7 @@ interface Booking {
   room: RoomType;
   check_in: string;
   check_out: string;
+  guests: number | null;
   guest_name: string;
   email: string;
   amount_paise: number;
@@ -370,9 +371,14 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
   }
 
   const stay = input && parseStay(input);
+  const guests = input?.guests;
   const guestName = typeof input?.guestName === 'string' ? input.guestName.trim() : '';
   const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
   if (!stay) return error('Choose valid check-in and check-out dates for this room.', 400);
+  // Older checkout tabs can still submit without an occupancy selection.
+  if (guests !== undefined && guests !== 1 && guests !== 2 && guests !== 3) {
+    return error('Choose 1 to 3 guests per room.', 400);
+  }
   if (input?.expectedTotal !== stay.total) return error('The rate has changed. Check availability again.', 409);
   if (!guestName || guestName.length > 100 || /[\x00-\x1f\x7f]/.test(guestName) || email.length > 254 ||
       !/^[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_\x60{|}~-]+)*@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i.test(email) ||
@@ -386,18 +392,19 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
   let booking = await lookup();
   if (!booking) {
     await inventory(env, stay, `
-      INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guest_name, email, amount_paise,
+      INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guests, guest_name, email, amount_paise,
         status, hold_until, created_at)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM slots WHERE available
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM slots WHERE available
       ON CONFLICT(idempotency_key) DO NOTHING
-    `, [crypto.randomUUID(), idempotency, stay.room, stay.checkIn, stay.checkOut, guestName, email,
+    `, [crypto.randomUUID(), idempotency, stay.room, stay.checkIn, stay.checkOut, guests ?? null, guestName, email,
       stay.total * 100, now + holdSeconds, now]).run();
     booking = await lookup();
   }
 
   if (!booking) return error('That room is unavailable for one or more of your dates.', 409);
   if (booking.room !== stay.room || booking.check_in !== stay.checkIn || booking.check_out !== stay.checkOut ||
-      booking.guest_name !== guestName || booking.email !== email || booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
+      booking.guests !== (guests ?? null) || booking.guest_name !== guestName || booking.email !== email ||
+      booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
   if (booking.status === 'expired' && booking.order_id) {
     // A delayed payment may have arrived since the previous availability check.
     booking = await refreshBooking(env, booking);
@@ -462,6 +469,7 @@ function bookingMessage(booking: Booking, column: EmailColumn, origin: string) {
     ['Room', room],
     ['Check-in', booking.check_in],
     ['Check-out', booking.check_out],
+    ...(booking.guests == null ? [] : [['Number of guests', String(booking.guests)]]),
     ['Guest', booking.guest_name.replace(/[\r\n]+/g, ' ')],
     ...(guest ? [] : [['Guest email', booking.email]]),
     [review ? 'Expected booking price' : 'Amount paid', amount + ' (taxes included)'],
@@ -577,7 +585,7 @@ const confirmationLifetime = 15 * 60;
 
 function publicDetails(booking: Booking) {
   return {
-    reference: booking.reference, status: booking.status, room: booking.room,
+    reference: booking.reference, status: booking.status, room: booking.room, guests: booking.guests,
     checkIn: booking.check_in, checkOut: booking.check_out, total: booking.amount_paise / 100,
   };
 }
@@ -749,7 +757,7 @@ async function adminCapacity(env: Env) {
 
 async function adminOverview(env: Env, ctx: ExecutionContext) {
   const upcoming = env.DB.prepare(`
-    SELECT reference, room, check_in AS checkIn, check_out AS checkOut, status, guest_name AS guestName, email,
+    SELECT reference, room, check_in AS checkIn, check_out AS checkOut, status, guests, guest_name AS guestName, email,
       amount_paise / 100.0 AS total
     FROM bookings WHERE check_out >= ? AND status IN ('confirmed', 'payment_review', 'pending')
     ORDER BY check_in, created_at LIMIT 200
@@ -918,6 +926,10 @@ export default {
       }
       if (!onlineEnabled(env)) return error('Online booking is not open yet. Please call Rexon Residency.', 503);
       if (path === '/api/booking/availability' && method === 'GET') {
+        const counts = url.searchParams.getAll('guests');
+        if (counts.length > 1 || (counts.length === 1 && !/^[1-3]$/.test(counts[0]))) {
+          return error('Choose 1 to 3 guests per room.', 400);
+        }
         const stay = parseStay(Object.fromEntries(url.searchParams));
         if (!stay) return error('Choose valid check-in and check-out dates for this room.', 400);
         await releaseFinishedHolds(env, stay);

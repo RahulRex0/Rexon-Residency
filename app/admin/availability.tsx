@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
+import { guestLabel } from "../guests";
 
 const roomLabels = {
   ac: "Deluxe Room (AC)",
@@ -26,6 +27,7 @@ type Booking = {
   checkOut: string;
   status: string;
   guestName: string;
+  guests: number | null;
   email: string;
   total: number;
 };
@@ -414,7 +416,10 @@ export default function Availability() {
                       {booking.guestName}
                       <span className="guest-email">{booking.email}</span>
                     </Cell>
-                    <Cell label="Room type">{roomLabels[booking.room]}</Cell>
+                    <Cell label="Room type">
+                      {roomLabels[booking.room]}
+                      {booking.guests && <span className="guest-count">{guestLabel(booking.guests)}</span>}
+                    </Cell>
                     <Cell label="Check-in">{dayText(booking.checkIn)}</Cell>
                     <Cell label="Check-out">{dayText(booking.checkOut)}</Cell>
                     <Cell label="Status">

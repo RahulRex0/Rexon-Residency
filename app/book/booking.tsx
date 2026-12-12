@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { currency, phone, phoneLink, rooms } from '../hotel';
+import { defaultGuests, guestCounts, guestLabel, parseGuestCount, type GuestCount } from '../guests';
 import { Icon } from '../icons';
 import { RoomFeatures } from '../room-features';
 import { nextDay, parseDate, stayNights, todayInIndia } from '../dates';
 
 type Room = keyof typeof rooms;
-type Stay = { room: Room; checkIn: string; checkOut: string };
+type Stay = { room: Room; guests: GuestCount | null; checkIn: string; checkOut: string };
 type Quote = { stay: Stay; nights: number; total: number };
 type BookingOptions = {
   initialStay: Stay;
@@ -25,6 +26,9 @@ const displayDate = new Intl.DateTimeFormat('en-IN', {
   month: 'long',
   year: 'numeric',
   timeZone: 'UTC',
+});
+const stayDates = new Intl.DateTimeFormat('en-IN', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -81,6 +85,8 @@ function isRoom(room: unknown): room is Room {
 
 function bookingOptions(query: URLSearchParams, online: boolean): BookingOptions {
   const room = query.get('room');
+  const counts = query.getAll('guests');
+  const guests = counts.length === 0 ? defaultGuests : counts.length === 1 ? parseGuestCount(counts[0]) : null;
   const arrival = query.get('checkIn');
   const departure = query.get('checkOut');
   const today = todayInIndia();
@@ -90,9 +96,9 @@ function bookingOptions(query: URLSearchParams, online: boolean): BookingOptions
   const adjusted = (room !== null && !isRoom(room)) ||
     (suppliedDates && (arrival !== checkIn || departure !== checkOut));
   return {
-    initialStay: { room: isRoom(room) ? room : 'ac', checkIn, checkOut },
+    initialStay: { room: isRoom(room) ? room : 'ac', guests, checkIn, checkOut },
     online,
-    autoCheck: online && suppliedDates && !adjusted,
+    autoCheck: online && suppliedDates && !adjusted && guests !== null,
     adjusted,
   };
 }
@@ -179,10 +185,6 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   const checking = availability.kind === 'checking';
 
   useEffect(() => {
-    if (quote) guestName.current?.focus();
-  }, [quote]);
-
-  useEffect(() => {
     if (autoCheck) void checkAvailability(initialStay);
     return () => {
       availabilityRequest.current?.abort();
@@ -203,6 +205,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
 
     const url = new URL(window.location.href);
     url.searchParams.set('room', nextStay.room);
+    if (nextStay.guests !== null) url.searchParams.set('guests', String(nextStay.guests));
     // Only explicit, valid dates should trigger an availability check on reload.
     const datesChanged = nextStay.checkIn !== stay.checkIn || nextStay.checkOut !== stay.checkOut;
     if (datesChanged && nextStay.checkIn >= minimum && stayNights(nextStay.checkIn, nextStay.checkOut)) {
@@ -210,6 +213,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       url.searchParams.set('checkOut', nextStay.checkOut);
     }
     if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
+    if (nextStay.guests !== stay.guests && (quote || checking)) void checkAvailability(nextStay);
   }
 
   function validateDates(form: HTMLFormElement) {
@@ -221,6 +225,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   }
 
   async function checkAvailability(requestedStay: Stay) {
+    if (requestedStay.guests === null) return;
     const controller = new AbortController();
     availabilityRequest.current = controller;
     setCheckoutError('');
@@ -228,7 +233,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
 
     const fallback = 'Availability could not be checked. Try again or call Rexon Residency.';
     try {
-      const query = new URLSearchParams(requestedStay);
+      const query = new URLSearchParams({ ...requestedStay, guests: String(requestedStay.guests) });
       const result = await api('/api/booking/availability?' + query, fallback, controller);
       if (availabilityRequest.current !== controller) return;
       if (result.available === false) {
@@ -244,7 +249,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       setAvailability({
         kind: 'available',
         quote: { stay: requestedStay, nights: result.nights, total: result.total },
-        message: 'Room available. Enter your details to continue.',
+        message: `Room available for ${guestLabel(requestedStay.guests)} · ${currency.format(result.total)} total, taxes included.`,
       });
     } catch (error) {
       if (availabilityRequest.current === controller) {
@@ -256,6 +261,8 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   }
 
   async function openCheckout(currentQuote: Quote) {
+    const { guests } = currentQuote.stay;
+    if (guests === null) return;
     const name = guestName.current?.value.trim();
     const email = guestEmail.current?.value.trim().toLowerCase();
     if (!name) {
@@ -304,7 +311,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           amount,
           currency: 'INR',
           name: 'Rexon Residency',
-          description: `${selected.label} · ${stay.checkIn} to ${stay.checkOut}`,
+          description: `${selected.label} · ${guestLabel(guests)} · ${stay.checkIn} to ${stay.checkOut}`,
           prefill: { name, email },
           theme: { color: '#a51722' },
           timeout,
@@ -375,17 +382,29 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
 
   const stayFields = (
     <>
-      <div className="booking-field">
-        <label htmlFor="room">Room type</label>
-        <select id="room" name="room" value={stay.room} required onChange={(event) => {
-          const room = event.currentTarget.value;
-          if (isRoom(room)) changeStay({ ...stay, room });
-        }}>
-          <option value="ac">{rooms.ac.label}</option>
-          <option value="non-ac">{rooms['non-ac'].label}</option>
-        </select>
-        <RoomFeatures />
+      <div className="room-fields">
+        <div className="booking-field">
+          <label htmlFor="room">Room type</label>
+          <select id="room" name="room" value={stay.room} required onChange={(event) => {
+            const room = event.currentTarget.value;
+            if (isRoom(room)) changeStay({ ...stay, room });
+          }}>
+            <option value="ac">{rooms.ac.label}</option>
+            <option value="non-ac">{rooms['non-ac'].label}</option>
+          </select>
+        </div>
+        <div className="booking-field">
+          <label htmlFor="guests">Guests</label>
+          <select id="guests" name="guests" value={stay.guests ?? ''} required
+            aria-describedby={stay.guests === null ? 'guests-note' : undefined}
+            onChange={(event) => changeStay({ ...stay, guests: parseGuestCount(event.currentTarget.value) })}>
+            {stay.guests === null && <option disabled value="">Select</option>}
+            {guestCounts.map(count => <option key={count} value={count}>{guestLabel(count)}</option>)}
+          </select>
+        </div>
       </div>
+      {stay.guests === null && <p id="guests-note" className="booking-note">Choose 1 to 3 guests per room.</p>}
+      <RoomFeatures />
       <div className="date-fields">
         <div className="booking-field">
           <label htmlFor="check-in">Check-in</label>
@@ -429,7 +448,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           {stayFields}
           <div className="booking-estimate" aria-live="polite" aria-atomic="true">
             <span>
-              Estimated total{nights > 0 && ` · ${nights} ${nights === 1 ? 'night' : 'nights'}`}
+              Estimated total{stay.guests && ` · ${guestLabel(stay.guests)}`}{nights > 0 && ` · ${nights} ${nights === 1 ? 'night' : 'nights'}`}
               <small className="tax-note">Taxes included</small>
             </span>
             <strong>{nights ? currency.format(nights * selected.rate) : '—'}</strong>
@@ -448,7 +467,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     <div className="booking-layout" id="online-booking">
       <form className="booking-card booking-form" onSubmit={submit}>
         <fieldset disabled={!!submitting}>
-          <legend>Choose your room and dates</legend>
+          <legend>Plan your stay</legend>
           {stayFields}
           {!quote && (
             <button className="button button-dark booking-submit" type="submit" disabled={checking}>
@@ -496,6 +515,8 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           <h2 id="summary-title">Your stay</h2>
           <p>{selected.label}</p>
           <dl className="booking-breakdown">
+            {nights > 0 && <div><dt>Dates</dt><dd>{stayDates.formatRange(parseDate(stay.checkIn)!, parseDate(stay.checkOut)!)}</dd></div>}
+            {stay.guests && <div><dt>Occupancy</dt><dd aria-live="polite">{guestLabel(stay.guests)}</dd></div>}
             <div><dt>Nightly rate<small className="tax-note">Taxes included</small></dt><dd>{currency.format(selected.rate)}</dd></div>
             {quote && (
               <>
@@ -539,7 +560,7 @@ const statuses = {
 };
 
 type Status = keyof typeof statuses;
-type BookingDetails = { status: Status; room: Room; checkIn: Date; checkOut: Date; total: number; reference: string };
+type BookingDetails = { status: Status; room: Room; guests: GuestCount | null; checkIn: Date; checkOut: Date; total: number; reference: string };
 
 function isStatus(status: unknown): status is Status {
   return typeof status === 'string' && Object.prototype.hasOwnProperty.call(statuses, status);
@@ -581,7 +602,10 @@ function StatusCard({ reference }: { reference: string }) {
             return;
           }
         }
-        setBooking({ status: result.status, room: result.room, checkIn, checkOut, total: result.total, reference: result.reference });
+        setBooking({
+          status: result.status, room: result.room, guests: parseGuestCount(result.guests),
+          checkIn, checkOut, total: result.total, reference: result.reference,
+        });
         setError('');
         if (result.status === 'pending' && retries < 5) {
           timer = window.setTimeout(load, 3000 + 1000 * retries++);
@@ -626,6 +650,7 @@ function StatusCard({ reference }: { reference: string }) {
       {booking && (
         <dl className="booking-breakdown booking-status-details">
           <div><dt>Room</dt><dd>{rooms[booking.room].label}</dd></div>
+          {booking.guests && <div><dt>Occupancy</dt><dd>{guestLabel(booking.guests)}</dd></div>}
           <div><dt>Check-in</dt><dd>{displayDate.format(booking.checkIn)}</dd></div>
           <div><dt>Check-out</dt><dd>{displayDate.format(booking.checkOut)}</dd></div>
           <div><dt>Total (INR)</dt><dd>{currency.format(booking.total)}</dd></div>
@@ -636,6 +661,7 @@ function StatusCard({ reference }: { reference: string }) {
         {booking?.status === 'expired' && (
           <a className="button button-dark" href={'/book?' + new URLSearchParams({
             room: booking.room,
+            ...(booking.guests && { guests: String(booking.guests) }),
             checkIn: booking.checkIn.toISOString().slice(0, 10),
             checkOut: booking.checkOut.toISOString().slice(0, 10),
           })}>Check availability again</a>

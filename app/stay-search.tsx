@@ -2,6 +2,7 @@
 
 import { useRef, useState } from "react";
 import { nextDay, parseDate, stayNights, todayInIndia } from "./dates";
+import { defaultGuests, guestCounts, guestLabel, parseGuestCount, type GuestCount } from "./guests";
 import { rooms } from "./hotel";
 import { Icon } from "./icons";
 
@@ -51,6 +52,7 @@ function Calendar({ from, until, arrival, departure, choose, close }: {
 
 export default function StaySearch() {
   const [room, setRoom] = useState<keyof typeof rooms>("ac");
+  const [guests, setGuests] = useState<GuestCount>(defaultGuests);
   const [arrival, setArrival] = useState("");
   const [departure, setDeparture] = useState("");
   const [picker, setPicker] = useState<"in" | "out" | null>(null);
@@ -106,6 +108,17 @@ export default function StaySearch() {
           onChange={event => setRoom(event.target.value === "ac" ? "ac" : "non-ac")}>
           {Object.values(rooms).map(option => (
             <option value={option.id} key={option.id}>{option.shortName}</option>
+          ))}
+        </select>
+        <Icon name="down" size={17} />
+      </label>
+      <label className="search-field">
+        <Icon name="guests" size={26} />
+        <span>Guests<small>{guestLabel(guests)}</small></span>
+        <select name="guests" aria-label="Guests" value={guests}
+          onChange={event => setGuests(parseGuestCount(event.target.value) ?? defaultGuests)}>
+          {guestCounts.map(count => (
+            <option value={count} key={count}>{guestLabel(count)}</option>
           ))}
         </select>
         <Icon name="down" size={17} />

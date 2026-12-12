@@ -50,6 +50,10 @@ ALTER TABLE rexon.bookings
 CREATE UNIQUE INDEX IF NOT EXISTS bookings_confirmation_ix ON rexon.bookings(confirmation_token)
   WHERE confirmation_token IS NOT NULL;
 
+-- Leave historical reservations without a recorded guest count unchanged.
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS guests smallint CHECK (guests IN (1, 2, 3));
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)

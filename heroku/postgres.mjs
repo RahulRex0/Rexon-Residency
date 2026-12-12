@@ -29,7 +29,7 @@ export async function migrate(pool) {
 }
 
 // This supports just the fixed SQL in worker/index.ts. The Worker binds only
-// strings and integers. The VALUES CTE needs explicit types for its counts.
+// strings, integers and null. The VALUES CTE needs explicit types for its counts.
 function statement(pool, sql, values = []) {
   const execute = async client => {
     let index = 0;

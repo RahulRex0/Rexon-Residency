@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { parseDate, stayNights } from "../dates";
 import { currency, phoneLink, rooms } from "../hotel";
+import { guestLabel, parseGuestCount } from "../guests";
 import { Icon } from "../icons";
 
 const directions = "https://www.google.com/maps/dir/?api=1&destination=Rexon+Residency%2C+Kattappana&destination_place_id=ChIJBSAuh-OpBzsRhIKqSvoRWUY";
@@ -16,12 +17,12 @@ function readConfirmation() {
   try {
     const data: unknown = JSON.parse(decodeURIComponent(encoded));
     if (!data || typeof data !== "object") return null;
-    const { status, reference, room, checkIn, checkOut, total } = data as Record<string, unknown>;
+    const { status, reference, room, guests, checkIn, checkOut, total } = data as Record<string, unknown>;
     if (status !== "confirmed" || typeof reference !== "string" || !uuid.test(reference) ||
         (room !== "ac" && room !== "non-ac") || typeof total !== "number" ||
         !Number.isSafeInteger(total) || total <= 0 || typeof checkIn !== "string" ||
         typeof checkOut !== "string" || !stayNights(checkIn, checkOut)) return null;
-    return { reference, room: rooms[room], checkIn, checkOut, total };
+    return { reference, room: rooms[room], guests: parseGuestCount(guests), checkIn, checkOut, total };
   } catch {
     return null;
   }
@@ -43,7 +44,7 @@ export default function Confirmation() {
     </>
   );
 
-  const { room, checkIn, checkOut, total, reference } = stay;
+  const { room, guests, checkIn, checkOut, total, reference } = stay;
   return (
     <>
       <header>
@@ -72,6 +73,7 @@ export default function Confirmation() {
               <dt>Check-out</dt>
               <dd><time dateTime={checkOut}>{day.format(parseDate(checkOut)!)}</time></dd>
             </div>
+            {guests && <div><dt>Occupancy</dt><dd>{guestLabel(guests)}</dd></div>}
             <div className="confirmation-reference">
               <dt>Booking reference</dt>
               <dd>{reference}</dd>
