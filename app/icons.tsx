@@ -36,6 +36,7 @@ export function Wordmark() {
 export function Brand() {
   return (
     <a className="brand" href="/" aria-label="Rexon Residency home">
+      <img className="brand-symbol" src="/assets/rexon-symbol.svg" width="34" height="40" alt="" />
       <Wordmark />
     </a>
   );

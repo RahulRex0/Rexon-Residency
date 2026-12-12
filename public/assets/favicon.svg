@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 176 176">
-  <rect width="176" height="176" rx="34" fill="#a51722"/>
-  <path transform="translate(38 27)" fill="white" d="M0 121 V0 H48 C76 0 95 11 95 33 C95 48 86 60 69 65 L106 121 H77 L48 77 C45 72 41 70 35 70 H26 V121 Z M26 60 H36 C56 60 68 51 68 35 C68 20 58 14 42 14 H26 Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-75 0 1000 1000" role="img" aria-labelledby="title">
+  <title id="title">Rexon Residency symbol — front view</title>
+  <rect id="panel" x="-75" width="1000" height="1000" fill="#091428"/>
+  <path id="band" fill="#FFFFFF" d="M72 103 L502 103 L727.5 390 L76 932 L76 644 L202 538.25613 L346 640 L331 429.99455 L443 336 L72 336 Z"/>
+  <path id="leg" fill="#E21D2D" d="M180 556.71935 L353 411.53134 L786 943 L504 943 Z"/>
 </svg>

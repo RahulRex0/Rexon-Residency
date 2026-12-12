@@ -89,12 +89,16 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
 
 /* The five-letter face has a joined e and x. Keep body text and Residency in DM Sans. */
 .brand {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: .26em;
+  flex: none;
   width: fit-content;
   font-size: 2.25rem;
   text-decoration: none;
   color: var(--red);
 }
+.brand-symbol { width: 1.05em; height: auto; }
 .wordmark { display: grid; width: 3.402em; font-family: var(--sans); }
 .rexon {
   font: 400 1em/1 "Rexon Lettering", Georgia, serif;

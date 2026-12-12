@@ -10,7 +10,14 @@ export const metadata: Metadata = {
   metadataBase: siteUrl,
   title: "Rexon Residency · Kattappana, Kerala",
   description,
-  icons: { icon: "/assets/favicon.svg" },
+  icons: {
+    icon: [
+      { url: "/favicon.ico", sizes: "16x16 32x32 48x48 64x64" },
+      { url: "/assets/favicon.png?v=2", type: "image/png", sizes: "128x128" },
+      { url: "/assets/favicon.svg?v=2", type: "image/svg+xml", sizes: "any" },
+    ],
+    apple: { url: "/apple-touch-icon.png", sizes: "180x180" },
+  },
   openGraph: {
     type: "website",
     title: "Rexon Residency · Kattappana",
