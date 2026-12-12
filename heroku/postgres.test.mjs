@@ -47,6 +47,8 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     return response;
   }
   const overview = async () => (await request('admin/availability')).json();
+  const availability = async dates =>
+    (await request('booking/availability?' + new URLSearchParams(dates))).json();
   const stay = { room: 'ac', checkIn: '2098-03-11', checkOut: '2098-03-13' };
 
   await t.test('capacity updates are atomic and migrations preserve data and pool state', async () => {
@@ -77,8 +79,6 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
       BOOKING_NOTIFICATION_EMAIL: 'staff@rexon.example',
       sendBookingEmail: async () => assert.fail('No booking was confirmed'),
     });
-    const availability = async dates =>
-      (await request('booking/availability?' + new URLSearchParams(dates))).json();
     assert.deepEqual(await availability(stay), { available: false, nights: 2, total: 3520 });
     assert.deepEqual(await availability({ ...stay, room: 'non-ac' }), { available: true, nights: 2, total: 2520 });
     assert.equal((await availability({ ...stay, checkIn: stay.checkOut, checkOut: '2098-03-14' })).available, true);
@@ -101,6 +101,8 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
       id: 'pay_test' + suffix, order_id: orderId, status: 'captured', captured: true,
       amount: 352000, amount_refunded: 0, currency: 'INR', ...paymentFields,
     };
+    // A payment may be in the signed webhook before it appears in the order lookup.
+    const payments = [payment];
     testCase.mock.method(globalThis, 'fetch', async (url, options) => {
       if (url === 'https://api.razorpay.com/v1/orders' && options.method === 'POST') {
         const order = { ...JSON.parse(options.body), id: orderId, status: 'created' };
@@ -108,7 +110,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
         return Response.json(order);
       }
       if (url === 'https://api.razorpay.com/v1/orders/' + orderId + '/payments') {
-        return Response.json({ items: [payment] });
+        return Response.json({ items: payments });
       }
       unexpected.push(url);
       throw new Error('Unexpected network request');
@@ -128,7 +130,23 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
       const signature = valid ? hmac(env.RAZORPAY_WEBHOOK_SECRET, JSON.stringify(body)) : '0'.repeat(64);
       return request('booking/webhook', 'POST', body, { 'X-Razorpay-Signature': signature });
     }
-    return { orders, orderId, payment, messages, verify, webhook };
+    return { orders, orderId, payment, payments, messages, verify, webhook };
+  }
+
+  function assertReviewAlert(messages, reference, payment, dates) {
+    assert.equal(messages.length, 1);
+    const [alert] = messages;
+    assert.equal(alert.to, env.BOOKING_NOTIFICATION_EMAIL);
+    assert.equal(alert.idempotencyKey, 'rexon-review/' + reference);
+    assert.match(alert.subject, /review/i);
+    for (const part of [alert.text, alert.html]) {
+      for (const value of [guest.email, reference, payment.id, dates.checkIn, dates.checkOut, origin + '/admin']) {
+        assert.ok(part.includes(value));
+      }
+      assert.match(part, /Expected booking price/i);
+      assert.match(part, /₹3,520/);
+      assert.doesNotMatch(part, /Amount paid|Your stay is confirmed/i);
+    }
   }
 
   await t.test('one order per hold, verified capture and separate guest and hotel confirmations', async testCase => {
@@ -163,6 +181,10 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal(messages.length, 0);
     assert.equal((await verify(reference)).status, 200);
     assert.equal((await readBooking(reference)).payment_id, payment.id);
+    const retryAfterPayment = await request('bookings', 'POST', guest, key);
+    assert.equal(retryAfterPayment.status, 409);
+    assert.equal((await retryAfterPayment.json()).code, 'check_booking');
+    assert.equal(orders.length, 1);
     const summary = { reference, ...stay, status: 'confirmed', total: 3520 };
     const status = await (await request('booking/status?reference=' + reference)).json();
     for (const [key, value] of Object.entries(summary)) assert.equal(status[key], value);
@@ -187,7 +209,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     }
   });
 
-  await t.test('webhooks confirm without a browser and retry only the failed guest message', async testCase => {
+  await t.test('webhooks confirm without a browser and Gmail retries only the failed message after 24h', async testCase => {
     const { webhook, messages } = mockCheckout(testCase, 'Webhook');
     const attempts = [];
     env.sendBookingEmail = async message => {
@@ -211,8 +233,11 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.deepEqual(messages.map(m => m.to), [env.BOOKING_NOTIFICATION_EMAIL]);
     await retryBookingEmails(env);
     assert.equal(attempts.length, 2);
-    // Move just the failed claim past its retry deadline without sleeping.
-    await pool.query('UPDATE rexon.bookings SET guest_email_retry_at = 0 WHERE reference = $1', [reference]);
+    // Gmail can recover after the Resend idempotency window has closed.
+    await pool.query(`
+      UPDATE rexon.bookings SET guest_email_retry_at = 0,
+        guest_email_first_attempt_at = guest_email_first_attempt_at - 86400 WHERE reference = $1
+    `, [reference]);
     await Promise.all([retryBookingEmails(env), retryBookingEmails(env)]);
     await webhook('order.paid');
     assert.equal(attempts.length, 3);
@@ -238,33 +263,178 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     }
   });
 
-  await t.test('an abandoned checkout expires and a late payment needs manual review', async testCase => {
-    const { messages, payment, webhook } = mockCheckout(testCase, 'Late', { status: 'failed', captured: false });
-    const response = await request('bookings', 'POST', { ...guest, checkIn: '2098-08-11', checkOut: '2098-08-13' });
+  await t.test('an expired checkout is identified on retry and a late capture alerts only staff', async testCase => {
+    const { messages, orders, payment, webhook } = mockCheckout(testCase, 'Late', { status: 'failed', captured: false });
+    const body = { ...guest, checkIn: '2098-08-11', checkOut: '2098-08-13' };
+    const key = { 'Idempotency-Key': randomUUID() };
+    const response = await request('bookings', 'POST', body, key);
+    assert.equal(response.status, 201);
     const { reference } = await response.json();
-    await pool.query('UPDATE rexon.bookings SET hold_until = 0 WHERE reference = $1', [reference]);
+    await pool.query('UPDATE rexon.bookings SET hold_until = $2 WHERE reference = $1',
+      [reference, Math.floor(Date.now() / 1000) - 60]);
     await reconcileBookings(env);
     assert.equal((await readBooking(reference)).status, 'expired');
+    const retry = await request('bookings', 'POST', body, key);
+    assert.equal(retry.status, 409);
+    const expired = await retry.json();
+    assert.equal(expired.code, 'checkout_expired');
+    assert.equal(expired.reference, reference);
+    assert.equal(orders.length, 1);
+    assert.equal(messages.length, 0);
+    payment.status = 'authorized';
+    const retryWhileAuthorised = await request('bookings', 'POST', body, key);
+    assert.equal(retryWhileAuthorised.status, 409);
+    assert.equal((await retryWhileAuthorised.json()).code, 'check_booking');
+    assert.equal((await (await request('booking/status?reference=' + reference)).json()).status, 'payment_review');
+    assert.equal(messages.length, 0);
     Object.assign(payment, { status: 'captured', captured: true });
     assert.equal((await webhook('payment.captured')).status, 200);
+    assert.equal((await webhook('order.paid')).status, 200);
     assert.equal((await readBooking(reference)).status, 'payment_review');
-    assert.equal(messages.length, 0);
+    assertReviewAlert(messages, reference, payment, body);
   });
+
+  await t.test('a signed capture prevents release while the payments API lags', async testCase => {
+    const { payments, payment, webhook, messages, orders } = mockCheckout(testCase, 'StillHeld');
+    const body = { ...guest, checkIn: '2098-12-10', checkOut: '2098-12-12' };
+    const key = { 'Idempotency-Key': randomUUID() };
+    const response = await request('bookings', 'POST', body, key);
+    const { reference } = await response.json();
+    payments.length = 0;
+    assert.equal((await webhook('order.paid')).status, 503);
+    await pool.query('UPDATE rexon.bookings SET hold_until = 0, payment_check_at = 0 WHERE reference = $1', [reference]);
+    await reconcileBookings(env);
+    assert.equal((await readBooking(reference)).status, 'pending');
+    const retry = await request('bookings', 'POST', body, key);
+    assert.equal((await retry.json()).code, 'check_booking');
+    assert.equal((await request('bookings', 'POST', body)).status, 409);
+    assert.equal(messages.length, 0);
+    payments.push(payment);
+    assert.equal((await webhook('payment.captured')).status, 200);
+    assert.equal((await readBooking(reference)).status, 'confirmed');
+    assert.equal(orders.length, 1);
+    assert.equal(messages.length, 2);
+  });
+
+  for (const [scenario, month, reported] of [
+    ['a webhook that arrives before payment lookup catches up', '09', true],
+    ['a lost webhook', '07', false],
+  ]) {
+    await t.test('timer catches a late capture after ' + scenario, async testCase => {
+      const { messages, payment, payments, webhook } = mockCheckout(testCase, 'Delayed' + month);
+      payments.length = 0;
+      const body = { ...guest, checkIn: '2098-' + month + '-11', checkOut: '2098-' + month + '-13' };
+      const response = await request('bookings', 'POST', body);
+      assert.equal(response.status, 201);
+      const { reference } = await response.json();
+      // Beyond the polling window, a signed capture must independently restart reconciliation.
+      const expiredAt = reported ? 0 : Math.floor(Date.now() / 1000) - 60;
+      await pool.query('UPDATE rexon.bookings SET hold_until = $2 WHERE reference = $1', [reference, expiredAt]);
+      await reconcileBookings(env);
+      assert.equal((await readBooking(reference)).status, 'expired');
+      if (reported) {
+        assert.equal((await webhook('payment.captured', false)).status, 403);
+        assert.equal((await readBooking(reference)).capture_reported_at, null);
+        assert.equal((await webhook('payment.captured')).status, 503);
+        assert.ok((await readBooking(reference)).capture_reported_at);
+      }
+      assert.equal(messages.length, 0);
+      payments.push(payment);
+      await pool.query('UPDATE rexon.bookings SET payment_check_at = 0 WHERE reference = $1', [reference]);
+      await reconcileBookings(env);
+      const booking = await readBooking(reference);
+      assert.equal(booking.status, 'payment_review');
+      assert.equal(booking.payment_id, payment.id);
+      assert.ok(booking.review_email_sent_at);
+      assert.equal(booking.guest_email_sent_at, null);
+      assert.equal(booking.email_sent_at, null);
+      assert.equal((await webhook('payment.captured')).status, 200);
+      assertReviewAlert(messages, reference, payment, body);
+    });
+  }
 
   for (const [scenario, month, fields] of [
     ['authorization without capture', '05', { status: 'authorized', captured: false }],
     ['capture for the wrong amount', '06', { amount: 351999 }],
   ]) {
     await t.test(scenario + ' cannot confirm a room', async testCase => {
-      const { messages, verify } = mockCheckout(testCase, month, fields);
+      const { messages, verify, payment } = mockCheckout(testCase, month, fields);
+      if (payment.captured) env.sendBookingEmail = async () => { throw new Error('Simulated transport outage'); };
       const body = { ...guest, checkIn: '2098-' + month + '-11', checkOut: '2098-' + month + '-13' };
       const response = await request('bookings', 'POST', body, { 'Idempotency-Key': randomUUID() });
       assert.equal(response.status, 201);
       const { reference } = await response.json();
       assert.ok((await verify(reference)).status < 500);
       const booking = await readBooking(reference);
-      assert.notEqual(booking.status, 'confirmed');
       assert.equal(messages.length, 0);
+      if (!payment.captured) {
+        assert.equal(booking.status, 'pending');
+        return;
+      }
+      assert.equal(booking.status, 'payment_review');
+      assert.ok(booking.review_email_retry_at);
+      assert.equal(booking.review_email_sent_at, null);
+      env.sendBookingEmail = async message => { messages.push(message); };
+      await pool.query('UPDATE rexon.bookings SET review_email_retry_at = 0 WHERE reference = $1', [reference]);
+      await Promise.all([retryBookingEmails(env), retryBookingEmails(env)]);
+      assertReviewAlert(messages, reference, payment, body);
+      assert.ok((await readBooking(reference)).review_email_sent_at);
+    });
+  }
+
+  for (const rejected of [true, false]) {
+    const scenario = rejected ? 'a rejected order immediately releases the last room' : 'an ambiguous order keeps its hold';
+    await t.test(scenario + ' and a same-key retry recovers', async testCase => {
+      const month = rejected ? '10' : '11';
+      const dates = { room: 'ac', checkIn: '2098-' + month + '-11', checkOut: '2098-' + month + '-13' };
+      const body = { ...guest, ...dates };
+      const key = { 'Idempotency-Key': randomUUID() };
+      const receipts = [];
+      const lookups = [];
+      const orderId = 'order_retry' + month;
+      testCase.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (url === 'https://api.razorpay.com/v1/orders' && options.method === 'POST') {
+          const input = JSON.parse(options.body);
+          receipts.push(input.receipt);
+          if (!rejected && receipts.length === 1) throw new Error('Simulated connection loss');
+          if (receipts.length === (rejected ? 1 : 2)) {
+            return Response.json({ error: { code: 'BAD_REQUEST_ERROR' } }, { status: 400 });
+          }
+          return Response.json({ ...input, id: orderId, status: 'created' });
+        }
+        lookups.push(url);
+        return Response.json({ items: [] });
+      });
+      assert.equal((await availability(dates)).available, true);
+      const failed = await request('bookings', 'POST', body, key);
+      assert.equal(failed.status, 503);
+      const result = await failed.json();
+      if (rejected) assert.equal(result.code, 'checkout_rejected');
+      else assert.notEqual(result.code, 'checkout_rejected');
+      assert.equal((await availability(dates)).available, rejected);
+      if (!rejected) {
+        // A second request cannot race the first or release its uncertain hold,
+        // even if Razorpay later rejects a duplicate receipt.
+        const endClaim = () => pool.query(
+          'UPDATE rexon.bookings SET order_started_at = 0 WHERE reference = $1', [receipts[0]]);
+        assert.equal((await request('bookings', 'POST', body, key)).status, 503);
+        assert.equal(receipts.length, 1);
+        await endClaim();
+        const duplicate = await request('bookings', 'POST', body, key);
+        assert.equal(duplicate.status, 503);
+        assert.notEqual((await duplicate.json()).code, 'checkout_rejected');
+        assert.equal((await availability(dates)).available, false);
+        await endClaim();
+      }
+      assert.deepEqual(lookups, Array(rejected ? 1 : 2).fill('https://api.razorpay.com/v1/orders?receipt=' + receipts[0]));
+      const retry = await request('bookings', 'POST', body, key);
+      assert.equal(retry.status, 201);
+      const session = await retry.json();
+      assert.equal(session.orderId, orderId);
+      if (!rejected) assert.equal(session.reference, receipts[0]);
+      assert.equal((await availability(dates)).available, false);
+      assert.equal((await request('bookings', 'POST', body)).status, 409);
+      assert.equal(receipts.length, rejected ? 2 : 3);
     });
   }
 });

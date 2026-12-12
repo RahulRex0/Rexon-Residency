@@ -41,8 +41,14 @@ interface Booking {
   status: BookingState;
   hold_until: number;
   order_id: string | null;
+  order_started_at: number | null;
+  payment_id: string | null;
+  capture_reported_at: number | null;
   email_sent_at: number | null;
   guest_email_sent_at: number | null;
+  review_email_sent_at: number | null;
+  // Transient lookup result. An authorisation is not a captured payment.
+  awaiting_capture?: boolean;
 }
 
 interface RazorpayOrder {
@@ -83,6 +89,7 @@ const orderId = /^order_[a-z0-9]+$/i;
 const paymentId = /^pay_[a-z0-9]+$/i;
 const dayMs = 86400000;
 const holdSeconds = 20 * 60;
+const latePaymentWindow = 3 * 86400;
 const basicChallenge = 'Basic realm="Rexon Residency Staff", charset="UTF-8"';
 const credentialEncoder = new TextEncoder();
 
@@ -187,6 +194,8 @@ function getBooking(env: Env, reference: string) {
   return env.DB.prepare('SELECT * FROM bookings WHERE reference = ?').bind(reference).first<Booking>();
 }
 
+class OrderRejected extends Error {}
+
 async function provider<T>(env: Env, path: string, payload?: Record<string, unknown>) {
   const response = await fetch('https://api.razorpay.com/v1/' + path, {
     method: payload ? 'POST' : 'GET',
@@ -198,6 +207,10 @@ async function provider<T>(env: Env, path: string, payload?: Record<string, unkn
     redirect: 'error',
     signal: AbortSignal.timeout(8000),
   });
+  if (path === 'orders' && payload && response.status === 400) {
+    const failure = await response.json<{ error?: { code?: string } }>();
+    if (failure?.error?.code === 'BAD_REQUEST_ERROR') throw new OrderRejected();
+  }
   if (!response.ok) throw new Error('Razorpay API request failed');
   return response.json<T>();
 }
@@ -214,6 +227,7 @@ async function hmacValid(secret: string, raw: ArrayBuffer | Uint8Array, signatur
 async function refreshBooking(env: Env, booking: Booking, expectedPayment?: string): Promise<Booking> {
   if (booking.status === 'confirmed' || booking.status === 'cancelled') return booking;
   const now = Math.floor(Date.now() / 1000);
+  let awaitingCapture = false;
   if (booking.order_id) {
     const { items } = await provider<{ items: Payment[] }>(env, 'orders/' + booking.order_id + '/payments');
     if (!Array.isArray(items) || items.some(item => item.order_id !== booking.order_id)) {
@@ -232,34 +246,53 @@ async function refreshBooking(env: Env, booking: Booking, expectedPayment?: stri
     } else if (!paid && booking.status === 'pending') {
       const authorized = items.some(item => item.status === 'authorized');
       if (booking.hold_until <= now && !authorized && !expectedPayment) {
-        await env.DB.prepare("UPDATE bookings SET status = 'expired' WHERE reference = ? AND status = 'pending'")
-          .bind(booking.reference).run();
+        // A signed capture may arrive while this lookup is still in flight.
+        // Never release that room based on an earlier, empty payment list.
+        await env.DB.prepare(`
+          UPDATE bookings SET status = CASE WHEN capture_reported_at IS NULL THEN 'expired' ELSE status END,
+            payment_check_at = ? WHERE reference = ? AND status = 'pending'
+        `).bind(now, booking.reference).run();
       } else {
         await env.DB.prepare('UPDATE bookings SET payment_check_at = ? WHERE reference = ?')
           .bind(now, booking.reference).run();
       }
+    } else if (booking.status === 'expired') {
+      awaitingCapture = items.some(item => item.status === 'authorized');
+      await env.DB.prepare("UPDATE bookings SET payment_check_at = ? WHERE reference = ? AND status = 'expired'")
+        .bind(now, booking.reference).run();
     }
   } else if (booking.hold_until <= now) {
     await env.DB.prepare(
       "UPDATE bookings SET status = 'expired' WHERE reference = ? AND status = 'pending' AND order_id IS NULL AND link_id IS NULL"
     ).bind(booking.reference).run();
   }
-  return (await getBooking(env, booking.reference)) ?? booking;
+  const current = (await getBooking(env, booking.reference)) ?? booking;
+  return awaitingCapture && current.status === 'expired' ? { ...current, awaiting_capture: true } : current;
 }
 
 // Recover even if the guest closes the browser or a webhook is delayed.
 export async function reconcileBookings(env: Env) {
   if (!paymentsConfigured(env)) return;
   const now = Math.floor(Date.now() / 1000);
+  // A bank can complete a payment after the hold is released. Recheck those
+  // orders on a slower schedule even if the webhook never reaches the server.
   const { results } = await env.DB.prepare(`
-    SELECT * FROM bookings WHERE status = 'pending' AND COALESCE(payment_check_at, 0) <= ?
-      AND (order_id IS NOT NULL OR hold_until <= ?)
-    ORDER BY COALESCE(payment_check_at, 0), created_at LIMIT 12
-  `).bind(now - 40, now).all<Booking>();
+    SELECT * FROM bookings
+    WHERE (status = 'pending' AND COALESCE(payment_check_at, 0) <= ?
+           AND (order_id IS NOT NULL OR hold_until <= ?))
+       OR (status = 'expired' AND order_id IS NOT NULL
+           AND (hold_until >= ? OR capture_reported_at >= ?)
+           AND COALESCE(payment_check_at, 0) <= CASE
+             WHEN capture_reported_at IS NOT NULL OR hold_until >= ? THEN ?
+             WHEN hold_until >= ? THEN ? ELSE ? END)
+    ORDER BY CASE WHEN status = 'pending' OR capture_reported_at IS NOT NULL THEN 0 ELSE 1 END,
+      COALESCE(payment_check_at, 0), created_at LIMIT 12
+  `).bind(now - 40, now, now - latePaymentWindow, now - latePaymentWindow,
+    now - 600, now - 40, now - 3600, now - 900, now - 3600).all<Booking>();
   for (const booking of results) {
     try {
       const updated = await refreshBooking(env, booking);
-      if (updated.status === 'confirmed') await notifyBooking(env, updated);
+      await notifyBooking(env, updated);
     } catch {
       console.error('Could not reconcile a reservation with Razorpay');
     }
@@ -269,7 +302,7 @@ export async function reconcileBookings(env: Env) {
 async function releaseFinishedHolds(env: Env, stay: Stay) {
   const { results } = await env.DB.prepare(`
     SELECT * FROM bookings WHERE room = ? AND status = 'pending'
-      AND check_in < ? AND check_out > ? AND hold_until < ?
+      AND check_in < ? AND check_out > ? AND hold_until <= ?
     ORDER BY hold_until LIMIT 12
   `).bind(stay.room, stay.checkOut, stay.checkIn, Math.floor(Date.now() / 1000)).all<Booking>();
   // Keep a room held if its payment status could not be checked.
@@ -278,26 +311,44 @@ async function releaseFinishedHolds(env: Env, stay: Stay) {
 
 async function createOrRecoverOrder(env: Env, booking: Booking) {
   if (booking.order_id) return booking.order_id;
+  // Only one request may provision a hold at a time. Both provider requests
+  // have an eight second timeout, so a crashed request can be retried after 20s.
+  const started = Math.floor(Date.now() / 1000);
+  const claim = await env.DB.prepare(`
+    UPDATE bookings SET order_started_at = ?
+    WHERE reference = ? AND status = 'pending' AND hold_until > ?
+      AND order_id IS NULL AND (order_started_at IS NULL OR order_started_at <= ?)
+  `).bind(started, booking.reference, started, started - 20).run();
+  if (!claim.meta.changes) return null;
   let order: RazorpayOrder | undefined;
   try {
     order = await provider<RazorpayOrder>(env, 'orders', {
       amount: booking.amount_paise, currency: 'INR', receipt: booking.reference, partial_payment: false,
     });
-  } catch {
+  } catch (cause) {
     // A network timeout can happen after creation. Recover by unique receipt.
     const matches = await provider<{ items: RazorpayOrder[] }>(env, 'orders?receipt=' + booking.reference);
     order = matches.items.find(candidate => candidate.receipt === booking.reference);
+    if (cause instanceof OrderRejected && matches.items.length === 0 && booking.order_started_at == null) {
+      // No order was issued. Do not release a hold after an uncertain attempt,
+      // an unsuccessful lookup, or if another request has taken over the claim.
+      const released = await env.DB.prepare(`
+        DELETE FROM bookings WHERE reference = ? AND order_started_at = ? AND status = 'pending'
+          AND order_id IS NULL AND link_id IS NULL AND payment_id IS NULL AND capture_reported_at IS NULL
+      `).bind(booking.reference, started).run();
+      if (released.meta.changes) throw cause;
+    }
   }
   if (!order || !orderId.test(order.id) || order.receipt !== booking.reference ||
       order.amount !== booking.amount_paise || order.currency !== 'INR' || order.status !== 'created') return null;
   const saved = await env.DB.prepare(`
     UPDATE bookings SET order_id = ? WHERE reference = ? AND status = 'pending'
-      AND hold_until > ? AND (order_id IS NULL OR order_id = ?)
-  `).bind(order.id, booking.reference, Math.floor(Date.now() / 1000), order.id).run();
+      AND hold_until > ? AND order_started_at = ? AND order_id IS NULL
+  `).bind(order.id, booking.reference, Math.floor(Date.now() / 1000), started).run();
   return saved.meta.changes ? order.id : null;
 }
 
-async function createBooking(request: Request, url: URL, env: Env) {
+async function createBooking(request: Request, url: URL, env: Env, ctx: ExecutionContext) {
   if (request.headers.get('Origin') !== url.origin ||
       request.headers.get('Content-Type')?.split(';')[0] !== 'application/json') {
     return error('Open the booking form on the Rexon Residency website.', 403);
@@ -343,11 +394,29 @@ async function createBooking(request: Request, url: URL, env: Env) {
   if (!booking) return error('That room is unavailable for one or more of your dates.', 409);
   if (booking.room !== stay.room || booking.check_in !== stay.checkIn || booking.check_out !== stay.checkOut ||
       booking.guest_name !== guestName || booking.email !== email || booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
-  if (booking.status !== 'pending' || booking.hold_until <= now) {
-    return error('This checkout session has ended. Check your booking status or choose new dates.', 409);
+  if (booking.status === 'expired' && booking.order_id) {
+    // A delayed payment may have arrived since the previous availability check.
+    booking = await refreshBooking(env, booking);
+  }
+  if (booking.status === 'expired' && booking.capture_reported_at == null && !booking.awaiting_capture) {
+    return json({ error: 'The hold has expired. Check your payment status before trying again.',
+      code: 'checkout_expired', reference: booking.reference }, 409);
+  }
+  if (booking.status !== 'pending' || booking.hold_until <= now || booking.capture_reported_at != null) {
+    ctx.waitUntil(notifyBooking(env, booking));
+    return json({ error: 'Check this booking before making another payment.',
+      code: 'check_booking', reference: booking.reference }, 409);
   }
 
-  const id = await createOrRecoverOrder(env, booking);
+  let id: string | null;
+  try {
+    id = await createOrRecoverOrder(env, booking);
+  } catch (cause) {
+    if (cause instanceof OrderRejected) {
+      return json({ error: 'Checkout could not start. Please check availability again.', code: 'checkout_rejected' }, 503);
+    }
+    throw cause;
+  }
   return id
     ? json({ reference: booking.reference, orderId: id, keyId: env.RAZORPAY_KEY_ID,
       currency: 'INR', amount: booking.amount_paise, holdUntil: booking.hold_until }, 201)
@@ -359,9 +428,13 @@ function emailEnabled(env: Env) {
     (env.sendBookingEmail || (env.RESEND_API_KEY && env.BOOKING_EMAIL_FROM)));
 }
 
-// Resend retains idempotency keys for 24 hours. Leave a margin for clock skew.
-const emailRetryWindow = 23 * 3600;
-type EmailColumn = 'email' | 'guest_email';
+type EmailColumn = 'email' | 'guest_email' | 'review_email';
+
+function emailRetryCutoff(env: Env, now: number) {
+  // Resend retains idempotency keys for 24 hours. Allow for clock skew.
+  // Gmail keeps the same Message-ID across retries during longer outages.
+  return now - (env.sendBookingEmail ? 7 * 86400 : 23 * 3600);
+}
 
 function emailDue(column: EmailColumn) {
   return `${column}_sent_at IS NULL AND COALESCE(${column}_retry_at, 0) <= ?
@@ -373,26 +446,31 @@ function escapeEmailHtml(value: string) {
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
-function bookingMessage(booking: Booking, guest: boolean, origin: string) {
+function bookingMessage(booking: Booking, column: EmailColumn, origin: string) {
+  const guest = column === 'guest_email';
+  const review = column === 'review_email';
   const room = rooms[booking.room].name;
   const amount = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' }).format(booking.amount_paise / 100);
-  const title = guest ? 'Your stay is confirmed' : 'New paid reservation';
-  const subject = guest ? 'Rexon Residency · Your stay is confirmed' : 'Paid booking · ' + room;
+  const title = review ? 'Payment review required' : guest ? 'Your stay is confirmed' : 'New paid reservation';
+  const subject = review ? title + ' · ' + room : guest ? 'Rexon Residency · Your stay is confirmed' : 'Paid booking · ' + room;
+  const instruction = review ? 'Check this payment in Razorpay and verify room availability before contacting the guest.' : '';
   const details = [
     ['Room', room],
     ['Check-in', booking.check_in],
     ['Check-out', booking.check_out],
     ['Guest', booking.guest_name.replace(/[\r\n]+/g, ' ')],
     ...(guest ? [] : [['Guest email', booking.email]]),
-    ['Amount paid', amount + ' (taxes included)'],
+    [review ? 'Expected booking price' : 'Amount paid', amount + ' (taxes included)'],
     ['Booking reference', booking.reference],
+    ...(review ? [['Razorpay payment ID', booking.payment_id ?? 'Unavailable']] : []),
   ];
-  const action = guest ? 'View your booking' : 'View staff dashboard';
+  const action = review ? 'Review in staff dashboard' : guest ? 'View your booking' : 'View staff dashboard';
   const link = origin + (guest ? '/book?reference=' + encodeURIComponent(booking.reference) : '/admin');
   const address = 'Near Errattayar Road, Kattappana, Idukki, Kerala 685508';
   const phone = '+91 85939 96047';
   const text = [
     'Rexon Residency', title, '',
+    ...(instruction ? [instruction, ''] : []),
     ...details.map(([label, value]) => label + ': ' + value),
     '', action, link, '', address, phone,
   ].join('\n');
@@ -403,6 +481,7 @@ function bookingMessage(booking: Booking, guest: boolean, origin: string) {
     <div style="padding:20px;background:#71131b;color:#fff;font:28px Georgia,serif">Rexon Residency</div>
     <div style="padding:20px;background:#fcf8f7">
       <h1 style="font:26px Georgia,serif;margin:0 0 12px;color:#71131b">${title}</h1>
+      ${instruction ? '<p>' + instruction + '</p>' : ''}
       <table style="width:100%;table-layout:fixed;font-size:15px"><tbody>${rows}</tbody></table>
       <a href="${escapeEmailHtml(link)}" style="display:inline-block;margin-top:16px;padding:10px 18px;background:#a51722;color:white;text-decoration:none">${action}</a>
       <p style="font-size:14px;margin:22px 0 0">${address}<br><a href="tel:+918593996047">${phone}</a></p>
@@ -412,20 +491,28 @@ function bookingMessage(booking: Booking, guest: boolean, origin: string) {
 
 async function sendBookingEmail(env: Env, booking: Booking, column: EmailColumn, origin: string) {
   const guest = column === 'guest_email';
-  if ((guest ? booking.guest_email_sent_at : booking.email_sent_at) != null) return;
+  const review = column === 'review_email';
+  if (booking[`${column}_sent_at`] != null) return;
   const now = Math.floor(Date.now() / 1000);
   // A webhook, a returning guest and the retry timer may all arrive together.
+  // Back off as the outage ages, even if the process exits during an attempt.
   const claim = await env.DB.prepare(`
     UPDATE bookings
-    SET ${column}_first_attempt_at = COALESCE(${column}_first_attempt_at, ?), ${column}_retry_at = ?
-    WHERE reference = ? AND status = 'confirmed' AND ${emailDue(column)}
-  `).bind(now, now + 120, booking.reference, now, now - emailRetryWindow).run();
+    SET ${column}_first_attempt_at = COALESCE(${column}_first_attempt_at, ?),
+        ${column}_retry_at = ? + CASE
+          WHEN ${column}_first_attempt_at <= ? THEN 21600
+          WHEN ${column}_first_attempt_at <= ? THEN 3600
+          WHEN ${column}_first_attempt_at <= ? THEN 900
+          ELSE 120 END
+    WHERE reference = ? AND status = ? AND ${emailDue(column)}
+  `).bind(now, now, now - 86400, now - 3600, now - 900, booking.reference,
+    review ? 'payment_review' : 'confirmed', now, emailRetryCutoff(env, now)).run();
   if (!claim.meta.changes) return;
 
   const to = guest ? booking.email : env.BOOKING_NOTIFICATION_EMAIL;
   if (!to || /[\s,;<>\x00-\x1f\x7f]/.test(to)) throw new Error('Expected a single recipient address');
-  const idempotencyKey = (guest ? 'rexon-guest/' : 'rexon-booking/') + booking.reference;
-  const message = bookingMessage(booking, guest, origin);
+  const idempotencyKey = (review ? 'rexon-review/' : guest ? 'rexon-guest/' : 'rexon-booking/') + booking.reference;
+  const message = bookingMessage(booking, column, origin);
   if (env.sendBookingEmail) {
     await env.sendBookingEmail({ to, idempotencyKey, ...message });
   } else {
@@ -453,13 +540,16 @@ async function sendBookingEmail(env: Env, booking: Booking, column: EmailColumn,
 
 async function notifyBooking(env: Env, booking: Booking) {
   const origin = publicSiteOrigin(env);
-  if (!origin || !emailEnabled(env) || booking.status !== 'confirmed') return;
-  await Promise.all((['email', 'guest_email'] as const).map(async column => {
+  if (!origin || !emailEnabled(env)) return;
+  const columns: EmailColumn[] = booking.status === 'payment_review' ? ['review_email']
+    : booking.status === 'confirmed' ? ['email', 'guest_email'] : [];
+  await Promise.all(columns.map(async column => {
     try {
       await sendBookingEmail(env, booking, column, origin);
     } catch {
-      // Payment is final even if a provider times out. The stored claim permits a retry.
-      console.error('Booking confirmation failed for ' + (column === 'email' ? 'staff' : 'guest'));
+      // Email failures must not change payment status. The stored claim permits a retry.
+      console.error(column === 'review_email' ? 'Payment review alert failed for staff'
+        : 'Booking confirmation failed for ' + (column === 'email' ? 'staff' : 'guest'));
     }
   }));
 }
@@ -467,12 +557,13 @@ async function notifyBooking(env: Env, booking: Booking) {
 export async function retryBookingEmails(env: Env) {
   if (!emailEnabled(env) || !publicSiteOrigin(env)) return;
   const now = Math.floor(Date.now() / 1000);
-  const cutoff = now - emailRetryWindow;
+  const cutoff = emailRetryCutoff(env, now);
   const { results } = await env.DB.prepare(`
-    SELECT * FROM bookings WHERE status = 'confirmed'
-      AND ((${emailDue('email')}) OR (${emailDue('guest_email')}))
+    SELECT * FROM bookings
+    WHERE (status = 'confirmed' AND ((${emailDue('email')}) OR (${emailDue('guest_email')})))
+      OR (status = 'payment_review' AND ${emailDue('review_email')})
     ORDER BY created_at LIMIT 12
-  `).bind(now, cutoff, now, cutoff).all<Booking>();
+  `).bind(now, cutoff, now, cutoff, now, cutoff).all<Booking>();
   for (const booking of results) await notifyBooking(env, booking);
 }
 
@@ -480,16 +571,21 @@ async function bookingStatus(url: URL, env: Env, ctx: ExecutionContext) {
   const reference = url.searchParams.get('reference') || '';
   let booking = uuid.test(reference) ? await getBooking(env, reference) : null;
   if (!booking) return error('Booking reference not found.', 404);
-  if (paymentsConfigured(env) && booking.status === 'pending') {
+  const recentlyExpired = booking.status === 'expired' && booking.order_id &&
+    (booking.capture_reported_at != null || booking.hold_until >= Math.floor(Date.now() / 1000) - latePaymentWindow);
+  if (paymentsConfigured(env) && (booking.status === 'pending' || recentlyExpired)) {
     try {
       booking = await refreshBooking(env, booking);
     } catch {
+      if (recentlyExpired) return error('We could not verify the last payment. Check again or call before paying again.', 503);
       // Keep the previous status while the payment provider is unavailable.
     }
   }
-  if (booking.status === 'confirmed') ctx.waitUntil(notifyBooking(env, booking));
+  ctx.waitUntil(notifyBooking(env, booking));
+  const status = booking.status === 'expired' && (booking.capture_reported_at != null || booking.awaiting_capture)
+    ? 'payment_review' : booking.status;
   return json({
-    reference, status: booking.status, room: booking.room, checkIn: booking.check_in,
+    reference, status, room: booking.room, checkIn: booking.check_in,
     checkOut: booking.check_out, total: booking.amount_paise / 100,
   });
 }
@@ -547,8 +643,18 @@ async function webhook(request: Request, env: Env, ctx: ExecutionContext) {
     }
     const booking = await env.DB.prepare('SELECT * FROM bookings WHERE order_id = ?').bind(order).first<Booking>();
     if (booking) {
+      // Persist the signed report before looking up the charge. Even if the
+      // payments API lags or times out, the timer can recover this order.
+      if (booking.status === 'pending' || booking.status === 'expired') {
+        await env.DB.prepare(`
+          UPDATE bookings SET capture_reported_at = ?, payment_check_at = NULL
+          WHERE reference = ? AND status IN ('pending', 'expired')
+        `).bind(Math.floor(Date.now() / 1000), booking.reference).run();
+      }
       const updated = await refreshBooking(env, booking, payment?.id);
-      if (updated.status === 'pending') return error('Payment reconciliation in progress.', 503);
+      if (updated.status === 'pending' || updated.status === 'expired') {
+        return error('Payment reconciliation in progress.', 503);
+      }
       ctx.waitUntil(notifyBooking(env, updated));
     }
   }
@@ -739,7 +845,7 @@ export default {
         const row = await inventory(env, stay, 'SELECT available FROM slots').first<{ available: number }>();
         return json({ available: Boolean(row?.available), nights: stay.nights, total: stay.total });
       }
-      if (path === '/api/bookings' && method === 'POST') return await createBooking(request, url, env);
+      if (path === '/api/bookings' && method === 'POST') return await createBooking(request, url, env, ctx);
       return error('Page not found.', 404);
     } catch {
       return error('The booking service is temporarily unavailable. Please retry or call Rexon Residency.', 503);

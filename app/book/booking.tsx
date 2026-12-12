@@ -105,6 +105,12 @@ function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error ? error.message : fallback;
 }
 
+class ApiError extends Error {
+  constructor(message: string, readonly status: number, readonly data: Record<string, unknown>) {
+    super(message);
+  }
+}
+
 async function api(
   path: string,
   fallback: string,
@@ -119,7 +125,9 @@ async function api(
     const data: unknown = await response.json().catch(() => null);
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error(fallback);
     const result = data as Record<string, unknown>;
-    if (!response.ok) throw new Error(typeof result.error === 'string' && result.error ? result.error : fallback);
+    if (!response.ok) {
+      throw new ApiError(typeof result.error === 'string' && result.error ? result.error : fallback, response.status, result);
+    }
     return result;
   } finally {
     window.clearTimeout(timeout);
@@ -201,6 +209,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   async function checkAvailability(requestedStay: Stay) {
     const controller = new AbortController();
     availabilityRequest.current = controller;
+    setCheckoutError('');
     setAvailability({ kind: 'checking', message: 'Checking availability for your dates…' });
 
     const fallback = 'Availability could not be checked. Try again or call Rexon Residency.';
@@ -285,7 +294,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           theme: { color: '#a51722' },
           timeout,
           retry: { enabled: false },
-          modal: { ondismiss: () => reject(new Error('Checkout closed. You can resume payment for this stay.')) },
+          modal: { ondismiss: () => reject(new Error('Checkout closed. If you tried to pay, check your booking status before retrying.')) },
           handler: resolve,
         });
         checkout.on('payment.failed', () => reject(new Error('Payment failed. Check your booking status before retrying.')));
@@ -308,7 +317,30 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     } catch (error) {
       if (checkoutRequest.current === controller) {
         if (window.location.href !== previousPage) window.history.replaceState(window.history.state, '', previousPage);
-        setCheckoutError(errorMessage(error, fallback));
+        // Only a definitive server response can retire this key. A timeout or a
+        // closed checkout can still be followed by a successful payment.
+        const reference = error instanceof ApiError ? error.data.reference : undefined;
+        if (error instanceof ApiError && error.status === 409 && error.data.code === 'check_booking' &&
+            typeof reference === 'string' && uuid.test(reference) &&
+            (!previousCheckout?.reference || previousCheckout.reference === reference)) {
+          window.location.replace('/book?reference=' + reference);
+          return;
+        }
+        if (error instanceof ApiError && error.status === 409 && error.data.code === 'checkout_expired' &&
+            typeof reference === 'string' && uuid.test(reference) &&
+            (!previousCheckout?.reference || previousCheckout.reference === reference)) {
+          checkouts.current.delete(body);
+          setPendingReference(reference);
+          setAvailability({ kind: 'idle' });
+          setCheckoutError('Your room hold expired. If you were charged or payment is pending, call us before paying again. Otherwise, check availability again.');
+        } else if (error instanceof ApiError && error.status === 503 && error.data.code === 'checkout_rejected' &&
+                   !previousCheckout?.reference) {
+          checkouts.current.delete(body);
+          setAvailability({ kind: 'idle' });
+          setCheckoutError('Razorpay couldn’t start checkout. Check availability again to retry or call us to book.');
+        } else {
+          setCheckoutError(errorMessage(error, fallback));
+        }
         setSubmitting(null);
       }
     } finally {
@@ -431,13 +463,13 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
             {submitting === 'verifying' ? 'Verifying payment…' : submitting ? 'Opening Razorpay…'
               : `Pay ${quote ? currency.format(quote.total) : ''} with Razorpay`}
           </button>
-          <p className="booking-feedback" role="status" aria-atomic="true" data-error={checkoutError ? '' : undefined}>
-            {checkoutError}
-          </p>
-          {checkoutError && pendingReference && (
-            <a className="booking-return" href={'/book?reference=' + pendingReference}>Check booking status</a>
-          )}
         </fieldset>
+        <p className="booking-feedback" role="status" aria-atomic="true" data-error={checkoutError ? '' : undefined}>
+          {checkoutError}
+        </p>
+        {checkoutError && pendingReference && (
+          <a className="booking-return" href={'/book?reference=' + pendingReference}>Check booking status</a>
+        )}
         <p className="booking-note booking-feedback">Need help? <a href={phoneLink}>Call {phone}</a></p>
       </form>
 
@@ -476,7 +508,7 @@ const statuses = {
   },
   expired: {
     title: 'Booking hold expired',
-    description: 'The room hold for these dates has ended. Return to the rooms page or call for help.',
+    description: 'If you were charged or payment is pending, call us before paying again. Otherwise, you can check availability again.',
     retry: false,
   },
   cancelled: {
@@ -577,6 +609,13 @@ function StatusCard({ reference }: { reference: string }) {
         </dl>
       )}
       <div className="actions">
+        {booking?.status === 'expired' && (
+          <a className="button button-dark" href={'/book?' + new URLSearchParams({
+            room: booking.room,
+            checkIn: booking.checkIn.toISOString().slice(0, 10),
+            checkOut: booking.checkOut.toISOString().slice(0, 10),
+          })}>Check availability again</a>
+        )}
         {(error || status?.retry) && (
           <button className="button button-dark" type="button" disabled={checking} onClick={() => {
             setChecking(true);

@@ -35,6 +35,13 @@ ALTER TABLE rexon.bookings
   ADD COLUMN IF NOT EXISTS guest_email_retry_at bigint,
   ADD COLUMN IF NOT EXISTS guest_email_sent_at bigint;
 
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS order_started_at bigint,
+  ADD COLUMN IF NOT EXISTS capture_reported_at bigint,
+  ADD COLUMN IF NOT EXISTS review_email_first_attempt_at bigint,
+  ADD COLUMN IF NOT EXISTS review_email_retry_at bigint,
+  ADD COLUMN IF NOT EXISTS review_email_sent_at bigint;
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)
