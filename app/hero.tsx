@@ -8,7 +8,11 @@ import StaySearch from "./stay-search";
 const slides = [
   { file: "idukki", width: 1923, small: 1150, alt: "Illustration of sunrise over the Idukki hills and reservoir" },
   { file: "room-bright", width: 1400, small: 600, alt: "A double room at Rexon Residency" },
-  { file: "hero", width: 2000, small: 900, alt: "Rexon Residency and its entrance at dusk" },
+  {
+    file: "entrance-night", width: 2190, smallFile: "gallery-night", small: 870,
+    sizes: "(max-width: 760px) 100vw, 55vw",
+    alt: "Illuminated Rexon Residency sign and strings of lights at the entrance",
+  },
 ];
 
 export default function Hero() {
@@ -22,13 +26,13 @@ export default function Hero() {
 
   return (
     <section className="hero" aria-labelledby="page-title">
-      <div className="panorama" {...swipe}>
+      <div className="panorama" data-slide={slides[current].file} {...swipe}>
         <div className="scenes">
-          {slides.map(({ file, width, small, alt }, index) => (
-            <img key={file} className={current === index ? "visible" : ""} aria-hidden={current !== index}
+          {slides.map(({ file, width, smallFile, small, sizes, alt }, index) => (
+            <img key={file} data-scene={file} className={current === index ? "visible" : ""} aria-hidden={current !== index}
               src={`/assets/${file}.webp`} alt={alt} fetchPriority={index === 0 ? "high" : "low"}
-              srcSet={`/assets/${file}-small.webp ${small}w, /assets/${file}.webp ${width}w`}
-              sizes="(max-width: 540px) 1020px, (max-width: 1150px) 1150px, 100vw" />
+              srcSet={`/assets/${smallFile ?? file + "-small"}.webp ${small}w, /assets/${file}.webp ${width}w`}
+              sizes={sizes ?? "(max-width: 540px) 1020px, (max-width: 1150px) 1150px, 100vw"} />
           ))}
         </div>
         <div className="hero-copy content">

@@ -163,6 +163,22 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
 .scenes { z-index: -1; overflow: hidden; }
 .scenes img { object-fit: cover; opacity: 0; transition: opacity .65s ease; }
 .scenes img:first-child { object-position: 72% 48%; }
+@media (min-width: 761px) {
+  /* Extend the light from the portrait behind the wordmark, keeping the sign to its right. */
+  [data-slide="entrance-night"] .scenes::before {
+    content: "";
+    position: absolute;
+    inset: -2.5rem;
+    background: url("/assets/gallery-night.webp") center 10% / cover;
+    filter: blur(1.8rem);
+  }
+  .scenes [data-scene="entrance-night"] {
+    left: auto;
+    width: min(55%, 100% - 25rem);
+    object-position: left 42%;
+    mask-image: linear-gradient(90deg, transparent, #000 11%);
+  }
+}
 .scenes img.visible { opacity: 1; }
 .scenes::after {
   content: "";
@@ -170,7 +186,11 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
     linear-gradient(90deg, rgb(47 8 14 / .79), rgb(57 9 17 / .50) 30%, transparent 72%),
     linear-gradient(0deg, rgb(22 8 13 / .66), transparent 51%);
 }
-.scenes:has(img.visible:not(:first-child))::after { background-color: rgb(28 10 14 / .24); }
+[data-slide="room-bright"] .scenes::after { background-color: rgb(28 10 14 / .24); }
+[data-slide="entrance-night"] .scenes::after {
+  background: linear-gradient(90deg, #26060de0, #2e0610bf 38%, transparent 62%),
+    linear-gradient(0deg, #18050cdb, transparent 32%);
+}
 .hero-copy { text-shadow: 0 .15rem 1.5rem #25071230; }
 .place, .eyebrow {
   display: flex;
@@ -514,6 +534,14 @@ address strong { color: var(--ink); }
   .scenes img:first-child { object-position: 95% center; }
   .scenes::after { background: linear-gradient(180deg, #36091250, #310c17a1 22%, #30091286 45%, #23091288 83%, #18080b9e); }
   .panorama { padding-block: 3.6rem 9.6rem; min-height: clamp(28rem, 58svh, 35rem); }
+  /* Place the copy above the sign without moving the booking bar between slides. */
+  .scenes [data-scene="entrance-night"] { object-position: left min(0px, 56% + 24vw); }
+  [data-slide="entrance-night"] .scenes::after {
+    background: linear-gradient(180deg, #20060ca6, #28030eaf 39%, transparent 61%, #18030bba 86%);
+  }
+  .panorama[data-slide="entrance-night"] { justify-content: flex-start; }
+  [data-slide="entrance-night"] .hero-copy { transform: translateY(clamp(-2.6rem, 30vw - 9.3rem, -1.85rem)); }
+  [data-slide="entrance-night"] .tagline { transform: translateY(-1.1rem); }
   .stay-search { grid-template-columns: 1fr 1fr; gap: .75rem 0; }
   .search-field { padding: .3rem 1rem; }
   .search-field svg:last-child { display: block; }
