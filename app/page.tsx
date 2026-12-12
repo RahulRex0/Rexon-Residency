@@ -116,7 +116,18 @@ export default function HomePage() {
         <Gallery />
         <section className="nearby content section split" id="nearby" aria-labelledby="nearby-title">
           <div className="landscape-print">
-            <img src="/assets/kerala.webp" alt="" width="1122" height="1402" loading="lazy" />
+            <svg aria-hidden="true" width="0" height="0">
+              <defs>
+                <filter id="landscape-ink" colorInterpolationFilters="sRGB" x="0" y="0" width="100%" height="100%">
+                  {/* Keep the original contrast while making white and transparent edge pixels clear. */}
+                  <feColorMatrix type="luminanceToAlpha" result="light" />
+                  <feComposite in="SourceAlpha" in2="light" operator="arithmetic" k2="1.075" k3="-1.15" result="ink" />
+                  <feFlood floodColor="var(--wine)" />
+                  <feComposite in2="ink" operator="in" />
+                </filter>
+              </defs>
+            </svg>
+            <img src="/assets/kerala.webp" alt="" width="960" height="1200" loading="lazy" />
           </div>
           <div>
             <p className="eyebrow">Nearby attractions</p>
