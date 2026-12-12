@@ -1,26 +1,23 @@
 #!/usr/bin/env bash
-# Classic buildpack. Run after heroku/nodejs has built the host application.
+# Keep this bootstrap pinned in Heroku. Each host commit selects its hotel build.
 set -euo pipefail
 build=$(cd "$1" && pwd)
-pack=$(cd "$(dirname "$0")/.." && pwd)
-export PATH="$build/.heroku/node/bin:$build/.heroku/nodejs/bin:$PATH"
-if [[ ! -e "$build/.next/BUILD_ID" || ! -f "$build/server/index.ts" || -e "$build/Procfile" || -e "$build/rexon" ]]; then
-  echo "Expected a built Next.js host with server/index.ts, no Procfile and no rexon directory." >&2
+pin="$build/deploy/rexon.sha"
+if [[ ! -f "$pin" || -L "$pin" ]]; then
+  echo "Missing the host's deploy/rexon.sha file." >&2
   exit 1
 fi
-echo "-----> Building Rexon Residency for the shared web dyno"
-stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
-cd "$pack"
-cp -R package.json package-lock.json tsconfig.json next.config.ts app public worker "$stage/"
-(
-  cd "$stage"
-  export NEXT_TELEMETRY_DISABLED=1
-  export SITE_URL=https://rexonresidency.company
-  npm ci --include=dev --no-fund --no-audit --prefer-offline
-  npm run build
-)
-mkdir -p "$build/rexon/heroku"
-cp -R "$stage/dist" "$build/rexon/"
-cp heroku/{hotel,postgres,start}.mjs heroku/schema.sql "$build/rexon/heroku/"
-printf '%s\n' 'web: node rexon/heroku/start.mjs' > "$build/Procfile"
+revision=$(<"$pin")
+if [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "Expected a full Rexon commit SHA in deploy/rexon.sha." >&2
+  exit 1
+fi
+
+echo "-----> Fetching Rexon Residency $revision"
+source_dir=$(mktemp -d)
+trap 'rm -r "$source_dir"' EXIT
+git init -q "$source_dir"
+git -C "$source_dir" fetch -q --depth=1 --no-tags https://github.com/RahulRex0/Rexon-Residency.git "$revision"
+git -C "$source_dir" checkout -q --detach "$revision"
+bash "$source_dir/heroku/compile" "$@"
+printf '%s\n' "$revision" > "$build/rexon/REVISION"

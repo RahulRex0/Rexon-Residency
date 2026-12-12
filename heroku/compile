@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Classic buildpack. Run after heroku/nodejs has built the host application.
+set -euo pipefail
+build=$(cd "$1" && pwd)
+pack=$(cd "$(dirname "$0")/.." && pwd)
+export PATH="$build/.heroku/node/bin:$build/.heroku/nodejs/bin:$PATH"
+if [[ ! -e "$build/.next/BUILD_ID" || ! -f "$build/server/index.ts" || -e "$build/Procfile" || -e "$build/rexon" ]]; then
+  echo "Expected a built Next.js host with server/index.ts, no Procfile and no rexon directory." >&2
+  exit 1
+fi
+echo "-----> Building Rexon Residency for the shared web dyno"
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+cd "$pack"
+cp -R package.json package-lock.json tsconfig.json next.config.ts app public worker "$stage/"
+(
+  cd "$stage"
+  export NEXT_TELEMETRY_DISABLED=1
+  export SITE_URL=https://rexonresidency.company
+  npm ci --include=dev --no-fund --no-audit --prefer-offline
+  npm run build
+)
+mkdir -p "$build/rexon/heroku"
+cp -R "$stage/dist" "$build/rexon/"
+cp heroku/{hotel,postgres,start}.mjs heroku/schema.sql "$build/rexon/heroku/"
+printf '%s\n' 'web: node rexon/heroku/start.mjs' > "$build/Procfile"

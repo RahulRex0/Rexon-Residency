@@ -1,5 +1,6 @@
 // Starts in the host project's root. Only the public HTTP server binds to $PORT.
 import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import next from 'next';
@@ -10,6 +11,7 @@ const port = Number(process.env.PORT);
 const study = new URL(process.env.APP_ORIGIN);
 const hotelOrigin = 'https://rexonresidency.company';
 const hotelHost = new URL(hotelOrigin).hostname;
+const hotelRevision = readFileSync(new URL('../REVISION', import.meta.url), 'utf8').trim();
 if (port === 3000 || !Number.isInteger(port) || port < 1 || study.hostname === hotelHost) {
   throw new Error('Check the public port and host application origin.');
 }
@@ -35,8 +37,12 @@ const server = createServer(async (req, res) => {
       const origin = hotel ? hotelOrigin : study.origin;
       return res.writeHead(308, { Location: origin + req.url }).end();
     }
-    if (hotel) await handleHotel(req, res);
-    else await handleStudy(req, res);
+    if (hotel) {
+      res.setHeader('X-Rexon-Revision', hotelRevision);
+      await handleHotel(req, res);
+    } else {
+      await handleStudy(req, res);
+    }
   } catch (error) {
     console.error('Request failed', error.name);
     if (!res.headersSent) res.writeHead(500).end();
