@@ -115,6 +115,7 @@ h3 { font-size: clamp(2rem, 3vw, 3rem); }
 
 /* Navigation */
 .masthead { position: relative; z-index: 3; background: white; }
+.masthead .residency { color: #000; }
 .booking-page .masthead { border-bottom: 1px solid var(--line); }
 .nav-wrap, .links, .nav-actions { display: flex; align-items: center; }
 .nav-wrap { justify-content: space-between; min-height: 5.6rem; gap: 1.4rem; }
