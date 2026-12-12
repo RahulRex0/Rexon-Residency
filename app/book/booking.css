@@ -233,6 +233,10 @@
   background-repeat: no-repeat;
 }
 
+.booking-field .room-features {
+  margin-block: .75rem 1.25rem;
+}
+
 .booking-field input:disabled,
 .booking-field select:disabled {
   opacity: .72;

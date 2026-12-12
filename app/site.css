@@ -330,6 +330,17 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
 .room-grid article { display: flex; flex-direction: column; }
 .room-grid img { width: 100%; border-radius: .5rem; object-fit: cover; aspect-ratio: 1.62; object-position: center 60%; }
 .room-grid h3 { margin-block: 1.6rem .65rem; }
+.room-features {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem 1.25rem;
+  margin-block: .2rem .7rem;
+  font-size: .9375rem;
+  font-weight: 500;
+}
+.room-features li { display: flex; align-items: center; gap: .5rem; }
+.room-features svg { color: var(--red); }
+.tax-note { display: block; color: var(--soft-text); font-size: .875rem; font-weight: 400; }
 .room-grid p, .attractions p, .location p:not(.eyebrow), address { color: var(--soft-text); }
 .room-grid p { flex: 1; padding-bottom: 1.2rem; }
 .room-rate {
@@ -589,6 +600,7 @@ address strong { color: var(--ink); }
   .footer-inner .brand { font-size: 1.9rem; }
 }
 @media (max-width: 375px) {
+  .room-features { column-gap: .8rem; font-size: .875rem; }
   .nav-wrap { gap: .5rem; }
   .reserve svg, .slide-position [aria-hidden] { display: none; }
   .stay-search { padding-inline: .8rem; }

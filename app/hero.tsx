@@ -7,7 +7,7 @@ import StaySearch from "./stay-search";
 
 const slides = [
   { file: "idukki", width: 1923, small: 1150, alt: "Illustration of sunrise over the Idukki hills and reservoir" },
-  { file: "room-bright", width: 1400, small: 600, alt: "A double room at Rexon Residency" },
+  { file: "room-bright", width: 1400, small: 600, alt: "Deluxe AC Room with a king-size bed at Rexon Residency" },
   {
     file: "entrance-night", width: 2190, smallFile: "gallery-night", small: 870,
     sizes: "(max-width: 760px) 100vw, 55vw",

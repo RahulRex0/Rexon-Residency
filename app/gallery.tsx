@@ -7,9 +7,9 @@ import type { MouseEvent } from "react";
 
 const photos = [
   { file: "hero", caption: "Rexon Residency at dusk" },
-  { file: "room-bright", caption: "Deluxe Room with one double bed" },
+  { file: "room-bright", caption: "Deluxe AC Room with a king-size bed" },
   { file: "room-twin", caption: "Deluxe Twin Room with two separate beds" },
-  { file: "room-red", caption: "Double room with a red wall" },
+  { file: "room-red", caption: "Deluxe Non-AC Room with a king-size bed" },
   { file: "gallery-patterned", caption: "Double room with a patterned wall" },
   { file: "gallery-purple", caption: "Double room with a purple bedspread" },
   { file: "gallery-night", caption: "Entrance and lights at night" },

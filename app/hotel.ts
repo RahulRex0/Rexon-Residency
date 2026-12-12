@@ -9,8 +9,8 @@ export const rooms = {
     image: "room-bright",
     width: 1400,
     height: 933,
-    alt: "Deluxe AC room with a double bed and orange curtains",
-    description: "A double bed, air conditioning, a flat-screen TV and a private shower.",
+    alt: "Deluxe AC room with a king-size bed and orange curtains",
+    description: "Air conditioning, a flat-screen TV and a private shower.",
     rate: 1700,
   },
   "non-ac": {
@@ -20,8 +20,8 @@ export const rooms = {
     image: "room-red",
     width: 1280,
     height: 960,
-    alt: "Deluxe non-AC room with a double bed, red wall and ceiling fan",
-    description: "A double bed, a ceiling fan, a flat-screen TV and a private shower.",
+    alt: "Deluxe non-AC room with a king-size bed, red wall and ceiling fan",
+    description: "A ceiling fan, a flat-screen TV and a private shower.",
     rate: 1200,
   },
 } as const;

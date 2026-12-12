@@ -3,6 +3,7 @@ import SiteHeader from "./site-header";
 import Hero from "./hero";
 import { Footer } from "./footer";
 import { Icon } from "./icons";
+import { RoomFeatures } from "./room-features";
 import type { Metadata } from "next";
 import Gallery from "./gallery";
 import { heroImageUrl, siteUrl } from "./site-config";
@@ -97,9 +98,13 @@ export default function HomePage() {
                   width={room.width} height={room.height} loading="lazy" alt={room.alt}
                 />
                 <h3>{room.label}</h3>
+                <RoomFeatures />
                 <p>{room.description}</p>
                 <div className="room-rate">
-                  <span><strong>{currency.format(room.rate)}</strong> / night</span>
+                  <span>
+                    <strong>{currency.format(room.rate)}</strong> / night
+                    <small className="tax-note">Taxes included</small>
+                  </span>
                   <a className="button button-outline" href={`/book?room=${room.id}`} aria-label={`Book ${room.label}`}>
                     Book room
                   </a>

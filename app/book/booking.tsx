@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { currency, phone, phoneLink, rooms } from '../hotel';
 import { Icon } from '../icons';
+import { RoomFeatures } from '../room-features';
 import { nextDay, parseDate, stayNights, todayInIndia } from '../dates';
 
 type Room = keyof typeof rooms;
@@ -130,6 +131,16 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     setStay(nextStay);
     setAvailability({ kind: 'idle' });
     setCheckoutError('');
+
+    const url = new URL(window.location.href);
+    url.searchParams.set('room', nextStay.room);
+    // Only explicit, valid dates should trigger an availability check on reload.
+    const datesChanged = nextStay.checkIn !== stay.checkIn || nextStay.checkOut !== stay.checkOut;
+    if (datesChanged && nextStay.checkIn >= minimum && stayNights(nextStay.checkIn, nextStay.checkOut)) {
+      url.searchParams.set('checkIn', nextStay.checkIn);
+      url.searchParams.set('checkOut', nextStay.checkOut);
+    }
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
   }
 
   function validateDates(form: HTMLFormElement) {
@@ -245,6 +256,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           <option value="ac">{rooms.ac.label}</option>
           <option value="non-ac">{rooms['non-ac'].label}</option>
         </select>
+        <RoomFeatures />
       </div>
       <div className="date-fields">
         <div className="booking-field">
@@ -288,7 +300,10 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
         <div className="booking-form">
           {stayFields}
           <div className="booking-estimate" aria-live="polite" aria-atomic="true">
-            <span>Estimated total{nights > 0 && ` · ${nights} ${nights === 1 ? 'night' : 'nights'}`}</span>
+            <span>
+              Estimated total{nights > 0 && ` · ${nights} ${nights === 1 ? 'night' : 'nights'}`}
+              <small className="tax-note">Taxes included</small>
+            </span>
             <strong>{nights ? currency.format(nights * selected.rate) : '—'}</strong>
           </div>
           <p>Call us to check availability, confirm your rate and reserve your room.</p>
@@ -348,7 +363,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           <h2 id="summary-title">Your stay</h2>
           <p>{selected.label}</p>
           <dl className="booking-breakdown">
-            <div><dt>Nightly rate</dt><dd>{currency.format(selected.rate)}</dd></div>
+            <div><dt>Nightly rate<small className="tax-note">Taxes included</small></dt><dd>{currency.format(selected.rate)}</dd></div>
             {quote && (
               <>
                 <div><dt>Nights</dt><dd>{quote.nights}</dd></div>
