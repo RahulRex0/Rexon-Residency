@@ -341,8 +341,6 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
   font-size: .9375rem;
 }
 .room-rate strong { font-weight: 600; font-size: 1.35rem; }
-.twin-note { color: var(--soft-text); padding-bottom: .3rem; }
-.twin-note a { color: var(--red); font-weight: 550; }
 .gallery-section, .site-footer { color: white; background: var(--wine); }
 .gallery-heading .eyebrow { color: white; }
 .button-gallery-outline { border-color: #ffffff99; }

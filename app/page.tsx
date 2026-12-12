@@ -86,7 +86,6 @@ export default function HomePage() {
               <p className="eyebrow">Stay at Rexon</p>
               <h2 id="rooms-title">Our rooms</h2>
             </div>
-            <p className="twin-note">Prefer separate beds? <a href={phoneLink}>Ask about our Deluxe Twin Room</a>.</p>
           </header>
           <div className="room-grid">
             {Object.values(rooms).map(room => (
