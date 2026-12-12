@@ -146,8 +146,19 @@ export default function HomePage() {
               <a className="call" href={phoneLink}><Icon name="phone" size={17} />{phone}</a>
             </div>
           </div>
-          <img src="/assets/hero.webp" width="2000" height="1500" loading="lazy"
-            alt="Rexon Residency at dusk, with the entrance ramp on the left" />
+          <div className="location-map">
+            <iframe
+              title="Map showing Rexon Residency near Errattayar Road, Kattappana"
+              src="https://www.google.com/maps?cid=5069102622274388612&z=16&hl=en&output=embed"
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              allowFullScreen
+            />
+            <div className="location-distance">
+              <strong><Icon name="route" size={22} /> About 400&nbsp;m</strong>{" "}
+              <span>from Kattappana town centre</span>
+            </div>
+          </div>
         </section>
       </main>
       <Footer />

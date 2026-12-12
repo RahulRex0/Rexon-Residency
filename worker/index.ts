@@ -574,6 +574,7 @@ function serveAsset(request: Request, pathname: string, staffPage: boolean) {
   if (!asset) return new Response('Page not found', { status: 404 });
   const [type, encoded, signature, inlineScripts] = asset;
   const scripts = ["script-src 'self'", ...inlineScripts].join(' ');
+  const mapFrame = path === '/index.html' ? "; frame-src 'self' https://www.google.com/maps" : '';
   let cache = 'no-cache';
   if (staffPage) cache = 'private, no-store';
   else if (found && path.startsWith('/_next/static/')) cache = 'public, max-age=31536000, immutable';
@@ -581,7 +582,7 @@ function serveAsset(request: Request, pathname: string, staffPage: boolean) {
   const headers = {
     'Content-Type': type,
     'Cache-Control': cache,
-    'Content-Security-Policy': "default-src 'self'; " + scripts + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
+    'Content-Security-Policy': "default-src 'self'; " + scripts + mapFrame + "; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
     'Referrer-Policy': 'no-referrer',
     'X-Content-Type-Options': 'nosniff',
     ETag: '"' + signature + '"',

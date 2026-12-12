@@ -298,8 +298,7 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
 .rooms h2, .split h2 { color: var(--wine); }
 .room-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: clamp(2rem, 3.5vw, 4rem); }
 .room-grid article { display: flex; flex-direction: column; }
-.room-grid img, .location img { width: 100%; border-radius: .5rem; object-fit: cover; }
-.room-grid img { aspect-ratio: 1.62; object-position: center 60%; }
+.room-grid img { width: 100%; border-radius: .5rem; object-fit: cover; aspect-ratio: 1.62; object-position: center 60%; }
 .room-grid h3 { margin-block: 1.6rem .65rem; }
 .room-grid p, .attractions p, .location p:not(.eyebrow), address { color: var(--soft-text); }
 .room-grid p { flex: 1; padding-bottom: 1.2rem; }
@@ -351,6 +350,33 @@ dialog::backdrop { background: rgb(25 10 14 / .60); }
 address { margin-block: 1.75rem .85rem; font-style: normal; }
 address strong { color: var(--ink); }
 .location .actions { margin-top: 2rem; }
+.location-map {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--paper);
+}
+.location-map iframe {
+  display: block;
+  width: 100%;
+  height: clamp(19rem, 30vw, 24.5rem);
+  border: 0;
+}
+.location-distance {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: .25rem;
+  padding: 1.125rem 1rem;
+  border-top: 1px solid var(--line);
+  color: var(--text);
+  line-height: 1.45;
+  text-align: center;
+  text-wrap: balance;
+}
+.location-distance strong { display: flex; align-items: center; gap: .6rem; color: var(--red); }
 .site-footer { background: var(--red); }
 .footer-inner {
   display: flex;
