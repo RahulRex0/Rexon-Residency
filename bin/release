@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+echo '---'
+echo 'default_process_types:'
+echo '  web: node rexon/heroku/start.mjs'

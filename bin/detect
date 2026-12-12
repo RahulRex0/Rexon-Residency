@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -eu
+test -f "$1/server/index.ts" && test -f "$1/package.json" || exit 1
+echo "Shared Node web server with Rexon Residency"

@@ -3,6 +3,7 @@ type BookingState = 'pending' | 'confirmed' | 'expired' | 'cancelled' | 'payment
 
 interface Env {
   DB: D1Database;
+  timingSafeEqual?: (a: ArrayBuffer, b: ArrayBuffer) => boolean;
   ADMIN_USERNAME?: string;
   ADMIN_PASSWORD?: string;
   PUBLIC_SITE_ORIGIN?: string;
@@ -506,7 +507,10 @@ async function staffAuthentication(request: Request, env: Env): Promise<Response
       crypto.subtle.digest('SHA-256', provided),
       crypto.subtle.digest('SHA-256', expected),
     ]);
-    if (crypto.subtle.timingSafeEqual(providedDigest, expectedDigest)) return null;
+    const matches = env.timingSafeEqual
+      ? env.timingSafeEqual(providedDigest, expectedDigest)
+      : crypto.subtle.timingSafeEqual(providedDigest, expectedDigest);
+    if (matches) return null;
   }
 
   const response = error('Staff authentication is required.', 401);

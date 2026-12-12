@@ -41,3 +41,14 @@ Subscribe the Razorpay webhook to `payment_link.paid`, `payment_link.expired`, a
 - When online booking is off or the service is unavailable, guests can edit their stay, see an estimated price, and call the hotel to confirm availability. When enabled, checkout requires a fresh quote from the Worker.
 - Guest-facing rates and contact details live in `app/hotel.ts`. Keep them aligned with the Worker’s authoritative rates in `worker/index.ts`.
 - All fonts and images are served locally. The opening landscape and destination illustration are AI-generated. The guest-room photos and gallery show the property.
+
+## Shared Heroku deployment
+
+This repository can also run alongside a Next.js host with a separate TypeScript API on one classic Heroku dyno. Use the official Node.js buildpack first and this repository as the second buildpack, pinned to a reviewed commit. The host checkout must have a production Next build, a server/index.ts API that listens on 127.0.0.1:3000, and runtime dependencies on next, pg and tsx. The build refuses to replace an existing Procfile or rexon directory.
+
+The build creates a Procfile in the slug. The shared web server routes the host's configured APP_ORIGIN to Next and rexonresidency.company to the hotel. The www hostname redirects to the apex. Map each hostname to its own Heroku DNS target and enable automatic certificate management. Keep the existing host origin and database configuration.
+
+- The hotel uses up to two connections to DATABASE_URL. Its tables live in the rexon schema. The two applications share the same database role, plan, memory and deployment lifecycle.
+- Configure REXON_ADMIN_USERNAME and REXON_ADMIN_PASSWORD as private app settings for staff access. The hotel uses the REXON_ prefix on the payment and notification settings above and sets its own public origin. Checkout stays off until it is explicitly enabled and all required settings are present.
+- To update the hotel, change the pinned second buildpack revision and rebuild the host. A push to this repository alone does not update a pinned deployment. A host rebuild keeps the pinned hotel version.
+- For local database integration tests, run npm run build, make pg available to Node, and run node --test heroku/postgres.test.mjs with PostgreSQL utilities on PATH. Tests run a disposable local cluster and mock payments and email.

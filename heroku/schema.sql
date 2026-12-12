@@ -1,0 +1,41 @@
+-- Separate from the other application on the same Heroku Postgres resource.
+CREATE SCHEMA IF NOT EXISTS rexon;
+
+CREATE TABLE IF NOT EXISTS rexon.bookings (
+  reference text PRIMARY KEY,
+  idempotency_key text UNIQUE NOT NULL,
+  room text NOT NULL CHECK (room IN ('ac', 'non-ac')),
+  check_in text NOT NULL,
+  check_out text NOT NULL,
+  guest_name text NOT NULL,
+  email text NOT NULL,
+  amount_paise integer NOT NULL CHECK (amount_paise > 0),
+  status text NOT NULL CHECK (status IN ('pending', 'confirmed', 'expired', 'cancelled', 'payment_review')),
+  hold_until bigint NOT NULL,
+  link_id text UNIQUE,
+  checkout_url text,
+  payment_id text UNIQUE,
+  created_at bigint NOT NULL,
+  email_first_attempt_at bigint,
+  email_retry_at bigint,
+  email_sent_at bigint,
+  CHECK (check_in < check_out)
+);
+CREATE INDEX IF NOT EXISTS bookings_room_stay_ix
+  ON rexon.bookings (room, status, check_in, check_out);
+
+CREATE TABLE IF NOT EXISTS rexon.room_capacity (
+  room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
+  capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)
+);
+
+CREATE TABLE IF NOT EXISTS rexon.room_blocks (
+  id text PRIMARY KEY,
+  room text NOT NULL CHECK (room IN ('ac', 'non-ac')),
+  check_in text NOT NULL,
+  check_out text NOT NULL,
+  units bigint NOT NULL CHECK (units BETWEEN 1 AND 9007199254740991),
+  note text NOT NULL,
+  CHECK (check_in < check_out)
+);
+CREATE INDEX IF NOT EXISTS room_blocks_stay_ix ON rexon.room_blocks (room, check_in, check_out);
