@@ -50,5 +50,12 @@ The build creates a Procfile in the slug. The shared web server routes the host'
 
 - The hotel uses up to two connections to DATABASE_URL. Its tables live in the rexon schema. The two applications share the same database role, plan, memory and deployment lifecycle.
 - Configure REXON_ADMIN_USERNAME and REXON_ADMIN_PASSWORD as private app settings for staff access. The hotel uses the REXON_ prefix on the payment and notification settings above and sets its own public origin. Checkout stays off until it is explicitly enabled and all required settings are present.
-- To update the hotel, change the pinned second buildpack revision and rebuild the host. A push to this repository alone does not update a pinned deployment. A host rebuild keeps the pinned hotel version.
 - For local database integration tests, run npm run build, make pg available to Node, and run node --test heroku/postgres.test.mjs with PostgreSQL utilities on PATH. Tests run a disposable local cluster and mock payments and email.
+
+### Automatic releases
+
+Both projects deploy from `main` and share one release. Heroku watches the [host repository](https://github.com/RahulRex0/AI-learning-with-your-own-subscription). Its `deploy/rexon.sha` file records the full hotel commit for that release. The pinned Heroku buildpack loads that commit and runs its `heroku/compile` script. Changes to the bootstrap itself (`bin/`) require updating the second buildpack in Heroku.
+
+On a push to the hotel's `main` branch, [Deploy Rexon to Heroku](https://github.com/RahulRex0/Rexon-Residency/actions/workflows/deploy.yml) checks the code, updates only the revision file in the host, and waits for the live site's `X-Rexon-Revision` header and the host's health check. A normal host push rebuilds both with the recorded revision. To roll back the hotel, revert the change on the hotel's `main` branch.
+
+The release job uses a dedicated write deploy key on the host. Keep its private half in the `STUDY_DEPLOY_KEY` secret of the hotel's `heroku-release` environment, restricted to the `main` branch. The key can write to the host repository, so review changes to deployment workflows carefully. No Heroku account token is required in GitHub. Both repositories must remain publicly readable for this setup.

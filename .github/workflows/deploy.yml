@@ -1,0 +1,104 @@
+name: Deploy Rexon to Heroku
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.repository == 'RahulRex0/Rexon-Residency' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+      - name: Check the hotel and shared server
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          bash -n bin/compile
+          bash -n heroku/compile
+          for module in heroku/*.mjs; do node --check "$module"; done
+
+  deploy:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: heroku-release
+      url: https://rexonresidency.company
+    env:
+      REXON: https://github.com/RahulRex0/Rexon-Residency.git
+      HOST_REPO: RahulRex0/AI-learning-with-your-own-subscription.git
+    steps:
+      # Never run repository code in the job with access to the deployment key.
+      - name: Update the host's hotel revision
+        shell: bash
+        env:
+          STUDY_DEPLOY_KEY: ${{ secrets.STUDY_DEPLOY_KEY }}
+        run: |
+          eval "$(ssh-agent -s)"
+          trap 'ssh-agent -k >/dev/null' EXIT
+          ssh-add - <<< "$STUDY_DEPLOY_KEY"
+          unset STUDY_DEPLOY_KEY
+          echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$RUNNER_TEMP/known_hosts"
+          export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/known_hosts"
+
+          git init -q
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          blob=$(git hash-object -w --stdin <<< "$GITHUB_SHA")
+          for attempt in 1 2 3 4; do
+            git fetch -q --depth=1 --no-tags "https://github.com/$HOST_REPO" refs/heads/main
+            parent=$(git rev-parse FETCH_HEAD)
+            head=$(git ls-remote --exit-code "$REXON" refs/heads/main | cut -f1)
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              echo "Superseded by $head"
+              exit 0
+            fi
+            # Create a one-file commit without checking out the host or rewriting history.
+            git read-tree "$parent"
+            git update-index --add --cacheinfo "100644,$blob,deploy/rexon.sha"
+            if git diff-index --cached --quiet "$parent" -- deploy/rexon.sha; then
+              echo "Already selected $GITHUB_SHA"
+              exit 0
+            fi
+            tree=$(git write-tree)
+            commit=$(git commit-tree "$tree" -p "$parent" -m "Deploy Rexon Residency ${GITHUB_SHA:0:12}")
+            if git push "git@github.com:$HOST_REPO" "$commit:refs/heads/main"; then
+              echo "Heroku host commit $commit"
+              exit 0
+            fi
+            sleep "$((attempt * 3))"
+          done
+          echo "::error::Could not update the deployment revision"
+          exit 1
+
+      - name: Verify the release on both sites
+        shell: bash
+        run: |
+          for attempt in {1..60}; do
+            if curl -fsSI --max-time 10 https://rexonresidency.company/ | tr -d '\r' | grep -Fxi "X-Rexon-Revision: $GITHUB_SHA" &&
+               curl -fsS --max-time 10 https://study-ai-rahulrex-57-c9eb9ffb7da1.herokuapp.com/api/health | jq -e '.ok == true'; then
+              echo "Live at https://rexonresidency.company"
+              exit 0
+            fi
+            if (( attempt % 4 == 1 )); then
+              head=$(git ls-remote --exit-code "$REXON" refs/heads/main | cut -f1)
+              if [[ "$head" != "$GITHUB_SHA" ]]; then
+                echo "Superseded by $head"
+                exit 0
+              fi
+            fi
+            sleep 15
+          done
+          echo "::error::Release not verified. Check the host's Heroku Activity and GitHub checks."
+          exit 1
