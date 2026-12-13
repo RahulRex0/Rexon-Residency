@@ -59,6 +59,18 @@ test('moving check-in to the old check-out clears it and asks for a later depart
   await expect(button(page, /Check-out.*1 Mar 2028/)).toBeVisible();
 });
 
+test('the planner and booking form agree on the last possible arrival', async ({ page }) => {
+  await button(page, 'Check-in').click();
+  for (let i = 0; i < 36; i++) await button(page, 'Next month').click();
+  await expect(button(page, 'Next month')).toBeDisabled();
+  await expect(day(page, '28 Feb 2031')).toBeDisabled();
+  await day(page, '27 Feb 2031').click();
+  await day(page, '28 Feb 2031').click();
+  await button(page, 'Check rates').click();
+  await expect(page.getByLabel('Check-in')).toHaveValue('2031-02-27');
+  await expect(page.getByLabel('Check-in')).toHaveAttribute('max', '2031-02-27');
+});
+
 test('a leap year still permits exactly 365 nights', async ({ page }) => {
   await button(page, 'Check-in').click();
   await day(page, '28 Feb 2028').click();

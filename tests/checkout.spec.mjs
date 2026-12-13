@@ -92,6 +92,16 @@ test('a quote with a different stay length cannot open payment', async ({ page }
   await expect(pay(page)).toHaveCount(0);
 });
 
+test('a failed verification script can be retried without changing the stay', async ({ page }) => {
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.abort(), { times: 1 });
+  await page.goto(formUrl);
+  await expect(page.getByText(/Verification could not load/)).toBeVisible();
+  await recheck(page).click();
+  await expect(page.getByLabel('Check-in')).toHaveValue(stay.checkIn);
+  await expect(pay(page)).toBeEnabled();
+  await expect(page.getByText(/Verification could not load/)).toHaveCount(0);
+});
+
 test('provider script failure occurs before a room is held', async ({ page }) => {
   const requests = [];
   await page.route('**/api/bookings', route => { requests.push(route.request()); return route.abort(); });

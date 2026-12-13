@@ -20,7 +20,11 @@ export function nextDay(value: string) {
   return addDays(value, 1);
 }
 
-export function addDays(value: string, days: number) {
+export function lastCheckIn(today: string) {
+  return addDays(today, 1095);
+}
+
+function addDays(value: string, days: number) {
   const date = parseDate(value);
   if (!date || !Number.isSafeInteger(days)) return '';
   date.setUTCDate(date.getUTCDate() + days);

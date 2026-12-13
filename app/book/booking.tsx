@@ -5,7 +5,7 @@ import { currency, phone, phoneLink, rooms } from '../hotel';
 import { defaultGuests, guestCounts, guestLabel, parseGuestCount, type GuestCount } from '../guests';
 import { Icon } from '../icons';
 import { RoomFeatures } from '../room-features';
-import { addDays, nextDay, parseDate, stayNights, todayInIndia } from '../dates';
+import { lastCheckIn, nextDay, parseDate, stayNights, todayInIndia } from '../dates';
 
 type Room = keyof typeof rooms;
 type Stay = { room: Room; guests: GuestCount | null; checkIn: string; checkOut: string };
@@ -129,7 +129,7 @@ function bookingOptions(query: URLSearchParams, turnstileSiteKey: string | null)
   const arrival = query.get('checkIn');
   const departure = query.get('checkOut');
   const today = todayInIndia();
-  const lastArrival = addDays(today, 1095);
+  const lastArrival = lastCheckIn(today);
   const checkIn = arrival && arrival >= today && arrival <= lastArrival && nextDay(arrival) ? arrival : today;
   const checkOut = arrival === checkIn && departure && stayNights(checkIn, departure) ? departure : nextDay(checkIn);
   const suppliedDates = arrival !== null || departure !== null;
@@ -223,7 +223,7 @@ function BookingForm({ initialStay, online, turnstileSiteKey, autoCheck, adjuste
   const turnstileWidget = useRef<string | null>(null);
   const challengeToken = useRef('');
   const minimum = todayInIndia();
-  const maximum = addDays(minimum, 1095);
+  const maximum = lastCheckIn(minimum);
   const selected = rooms[stay.room];
   const nights = stay.checkIn >= minimum ? stayNights(stay.checkIn, stay.checkOut) : 0;
   const quote = availability.kind === 'available' ? availability.quote : null;
@@ -248,15 +248,18 @@ function BookingForm({ initialStay, online, turnstileSiteKey, autoCheck, adjuste
         sitekey: turnstileSiteKey,
         action: 'booking',
         appearance: 'interaction-only',
-        callback: (token) => { challengeToken.current = token; },
-        'expired-callback': () => { challengeToken.current = ''; },
+        callback: (token) => { if (active) challengeToken.current = token; },
+        'expired-callback': () => { if (active) challengeToken.current = ''; },
         'error-callback': () => {
+          if (!active) return;
           challengeToken.current = '';
           setCheckoutError('Verification could not finish. Please retry or call us to book.');
         },
       });
-    }).catch((cause) => {
-      if (active) setCheckoutError(errorMessage(cause, 'Verification could not load. Please retry or call us to book.'));
+    }).catch(() => {
+      if (active) {
+        setAvailability({ kind: 'error', message: 'Verification could not load. Check availability again or call us to book.' });
+      }
     });
     return () => {
       active = false;
@@ -302,7 +305,7 @@ function BookingForm({ initialStay, online, turnstileSiteKey, autoCheck, adjuste
   }
 
   function validateDates(form: HTMLFormElement) {
-    const badArrival = !parseDate(stay.checkIn) || stay.checkIn < minimum || stay.checkIn > maximum;
+    const badArrival = !parseDate(stay.checkIn) || stay.checkIn < todayInIndia() || stay.checkIn > maximum;
     const badDeparture = !stayNights(stay.checkIn, stay.checkOut);
     checkInField.current?.setCustomValidity(badArrival ? 'Choose a check-in date within the next three years.' : '');
     checkOutField.current?.setCustomValidity(badDeparture ? 'Choose a stay of 1 to 365 nights.' : '');
