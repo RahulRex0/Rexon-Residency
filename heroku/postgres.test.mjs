@@ -1,35 +1,13 @@
-// Run after npm run build, with pg installed and initdb and pg_ctl on PATH.
-// The tests never connect to DATABASE_URL. Each run creates a socket-only cluster.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
 import worker, { reconcileBookings, retryBookingEmails } from '../dist/server/index.js';
 import { createDatabase, migrate } from './postgres.mjs';
-
-const { Pool } = createRequire(import.meta.url)('pg');
+import { temporaryPostgres } from '../tests/postgres.mjs';
 
 test('Rexon Worker with an isolated PostgreSQL database', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'rexon-pg-'));
-  const data = join(dir, 'data');
-  const user = 'rexon_test';
-  let started = false;
-  const pool = new Pool({ user, host: dir, port: 5432, database: 'postgres', max: 4, ssl: false });
-  t.after(async () => {
-    await pool.end();
-    if (started) execFileSync('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
-    rmSync(dir, { recursive: true, force: true });
-  });
-  execFileSync('initdb', ['-D', data, '--no-locale', '-E', 'UTF8', '-U', user, '-A', 'trust']);
-  execFileSync('pg_ctl', [
-    '-D', data, '-l', join(dir, 'postgres.log'), '-w', 'start',
-    '-o', `-p 5432 -k '${dir}' -c listen_addresses=''`,
-  ]);
-  started = true;
+  const { pool, close } = await temporaryPostgres();
+  t.after(close);
   await pool.query('CREATE TABLE public.room_capacity (other_app_only text)');
   await migrate(pool);
   const DB = createDatabase(pool);
@@ -146,6 +124,93 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     return { orders, orderId, payment, payments, messages, verify, webhook };
   }
 
+  await t.test('invalid room counts leave both capacities unchanged', async () => {
+    const { rooms } = await overview();
+    for (const value of [-1, 1.5, '2', null, false, Number.MAX_SAFE_INTEGER + 1, undefined]) {
+      const result = await request('admin/capacity', 'PUT', { ac: 0, 'non-ac': value });
+      assert.equal(result.status, 400);
+      assert.deepEqual((await overview()).rooms, rooms);
+    }
+  });
+
+  await t.test('invalid dates, quantities and notes cannot reserve inventory', async () => {
+    for (const change of [
+      { checkIn: '2098-02-29' }, { checkOut: stay.checkIn }, { checkOut: '2099-03-12' },
+      { rooms: 0 }, { rooms: 1.5 }, { rooms: '1' }, { note: 'a'.repeat(181) },
+    ]) {
+      const result = await request('admin/blocks', 'POST', { ...stay, rooms: 1, ...change });
+      assert.equal(result.status, 400, JSON.stringify(change));
+    }
+    assert.deepEqual((await overview()).blocks, []);
+  });
+
+  await t.test('a malformed block path cannot remove a room block', async testCase => {
+    const { block } = await (await request('admin/blocks', 'POST', { ...stay, rooms: 1 })).json();
+    testCase.after(() => pool.query('DELETE FROM rexon.room_blocks WHERE id = $1', [block.id]));
+    const result = await request('admin/blocks/extra/' + block.id, 'DELETE');
+    assert.equal(result.status, 404);
+    assert.deepEqual((await overview()).blocks, [block]);
+    assert.equal((await availability(stay)).available, false);
+  });
+
+  await t.test('inventory is checked on each night, including a full night inside a longer stay', async testCase => {
+    const dates = { room: 'non-ac', checkIn: '2098-04-01', checkOut: '2098-04-05' };
+    const add = change => request('admin/blocks', 'POST', { ...dates, rooms: 2, ...change });
+    testCase.after(() => pool.query('DELETE FROM rexon.room_blocks WHERE room = $1', [dates.room]));
+    assert.equal((await add({ checkOut: '2098-04-03' })).status, 201);
+    assert.equal((await add({ checkIn: '2098-04-03' })).status, 201);
+    // These adjoining two-room blocks never occupy more than two of three rooms.
+    assert.equal((await availability(dates)).available, true);
+    assert.equal((await add({ rooms: 1, checkIn: '2098-04-02', checkOut: '2098-04-03' })).status, 201);
+    assert.equal((await availability(dates)).available, false);
+    assert.equal((await add({ rooms: 1 })).status, 409);
+    assert.equal((await availability({ ...dates, checkIn: '2098-04-03' })).available, true);
+  });
+
+  await t.test('older review records do not prevent staff refresh from releasing expired holds', async testCase => {
+    const reference = randomUUID();
+    testCase.after(() => pool.query('DELETE FROM rexon.bookings WHERE guest_name = $1', ['Review fixture']));
+    await pool.query(`
+      INSERT INTO rexon.bookings (reference, idempotency_key, room, check_in, check_out, guest_name,
+        email, amount_paise, status, hold_until, created_at, review_email_sent_at)
+      SELECT CASE WHEN n = 13 THEN $1 ELSE gen_random_uuid()::text END, gen_random_uuid()::text,
+        'ac', '2098-04-01', '2098-04-02', 'Review fixture', 'test@rexon.example', 176000,
+        CASE WHEN n = 13 THEN 'pending' ELSE 'payment_review' END, 1, n, 1
+      FROM generate_series(1, 13) AS n
+    `, [reference]);
+    const { bookings } = await overview();
+    assert.equal((await readBooking(reference)).status, 'expired');
+    assert.equal(bookings.length, 12);
+    assert.ok(bookings.every(booking => booking.status === 'payment_review'));
+  });
+
+  await t.test('staff can page past 200 stays with tied dates even if an earlier hold expires', async testCase => {
+    testCase.after(() => pool.query('DELETE FROM rexon.bookings WHERE guest_name = $1', ['Upcoming fixture']));
+    const { rows } = await pool.query(`
+      INSERT INTO rexon.bookings (reference, idempotency_key, room, check_in, check_out, guest_name,
+        email, amount_paise, status, hold_until, created_at, email_sent_at, guest_email_sent_at)
+      SELECT gen_random_uuid()::text, gen_random_uuid()::text, 'non-ac', (DATE '2098-01-01' + n / 3)::text,
+        (DATE '2098-01-02' + n / 3)::text, 'Upcoming fixture', 'test@rexon.example',
+        126000, CASE WHEN n = 0 THEN 'pending' ELSE 'confirmed' END, 4102444800, 1, 1, 1
+      FROM generate_series(0, 200) AS n
+      RETURNING reference
+    `);
+    const first = await overview();
+    assert.equal(first.bookings.length, 200);
+    assert.ok(first.nextCursor);
+    await pool.query("UPDATE rexon.bookings SET status = 'expired' WHERE status = 'pending' AND guest_name = 'Upcoming fixture'");
+    const after = first.bookings.at(-1);
+    // A rejected checkout can delete the hold that ended the previous page.
+    await pool.query('DELETE FROM rexon.bookings WHERE reference = $1', [after.reference]);
+    const next = await (await request('admin/bookings?after=' + encodeURIComponent(first.nextCursor))).json();
+    assert.equal(next.nextCursor, null);
+    assert.equal(next.bookings.length, 1);
+    assert.equal(next.bookings[0].checkIn, after.checkIn);
+    assert.deepEqual(new Set([...first.bookings, ...next.bookings].map(b => b.reference)), new Set(rows.map(r => r.reference)));
+    assert.equal((await request('admin/bookings?after=invalid')).status, 400);
+    assert.equal((await overview()).nextCursor, null);
+  });
+
   function assertReviewAlert(messages, reference, payment, dates) {
     assert.equal(messages.length, 1);
     const [alert] = messages;
@@ -179,8 +244,40 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.deepEqual((await overview()).bookings, []);
   });
 
+  await t.test('unreachable older orders do not starve a newer captured payment on the timer', async testCase => {
+    const booking = { ...guest, checkIn: '2099-04-01', checkOut: '2099-04-03' };
+    const calls = [];
+    const messages = [];
+    const target = 'order_queue13';
+    testCase.after(() => pool.query('DELETE FROM rexon.bookings WHERE guest_name = $1', ['Queue fixture']));
+    await pool.query(`
+      INSERT INTO rexon.bookings (reference, idempotency_key, room, check_in, check_out, guest_name,
+        email, amount_paise, status, hold_until, created_at, order_id)
+      SELECT gen_random_uuid()::text, gen_random_uuid()::text, 'ac', $1, $2, 'Queue fixture',
+        $3, 352000, 'pending', 4102444800, n, 'order_queue' || n
+      FROM generate_series(1, 13) AS n
+    `, [booking.checkIn, booking.checkOut, booking.email]);
+    testCase.mock.method(globalThis, 'fetch', async url => {
+      calls.push(url);
+      if (url !== 'https://api.razorpay.com/v1/orders/' + target + '/payments') return new Response(null, { status: 503 });
+      return Response.json({ items: [{ id: 'pay_queue13', order_id: target, currency: 'INR',
+        status: 'captured', captured: true, amount: 352000, amount_refunded: 0 }] });
+    });
+    testCase.mock.method(env, 'sendBookingEmail', async mail => { messages.push(mail); });
+    testCase.mock.method(console, 'error', () => {});
+    await reconcileBookings(env);
+    assert.equal(calls.length, 12);
+    assert.equal(messages.length, 0);
+    await reconcileBookings(env);
+    assert.equal(calls.length, 13);
+    assert.deepEqual(messages.map(mail => mail.to).sort(), [guest.email, env.BOOKING_NOTIFICATION_EMAIL].sort());
+    const { rows } = await pool.query("SELECT status FROM rexon.bookings WHERE order_id = $1", [target]);
+    assert.equal(rows[0].status, 'confirmed');
+  });
+
   await t.test('one order per hold, verified capture and separate guest and hotel confirmations', async testCase => {
-    const { orders, orderId, payment, verify, webhook, messages } = mockCheckout(testCase, 'Checkout');
+    const { orders, orderId, payment, payments, verify, webhook, messages } = mockCheckout(testCase, 'Checkout');
+    payments.length = 0; // The first retry is before the guest pays.
     assert.equal((await request('booking/config').then(r => r.json())).enabled, true);
     assert.equal((await request('bookings', 'POST', { ...guest, expectedTotal: 3400 })).status, 409);
     for (const email of ['one@rexon.example,two@rexon.example', 'one,two@rexon.example']) {
@@ -206,6 +303,11 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal((await request('bookings', 'POST', guest, { 'Idempotency-Key': randomUUID() })).status, 409);
     assert.equal(orders.length, 1);
 
+    payments.push({ ...payment, status: 'authorized', captured: false });
+    const whileAuthorized = await request('bookings', 'POST', guest, key);
+    assert.equal(whileAuthorized.status, 409);
+    assert.equal((await whileAuthorized.json()).code, 'check_booking');
+    payments[0] = payment;
     assert.equal((await verify(reference, '0'.repeat(64))).status, 403);
     assert.equal((await webhook('payment.captured', false)).status, 403);
     assert.equal((await readBooking(reference)).status, 'pending');

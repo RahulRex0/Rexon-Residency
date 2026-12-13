@@ -238,10 +238,17 @@ async function refreshBooking(env: Env, booking: Booking, expectedPayment?: stri
     if (!Array.isArray(items) || items.some(item => item.order_id !== booking.order_id)) {
       throw new Error('Unexpected Razorpay order response');
     }
-    const paid = items.find(item => item.status === 'captured' && item.captured === true);
+    // A full refund can be visible by the time the original capture is
+    // reconciled. Flag it for staff rather than leaving a signed report pending.
+    const paid = items.find(item => item.status === 'captured' && item.captured === true)
+      ?? items.find(item => item.status === 'refunded' && item.captured === true);
+    if (!paid && items.some(item =>
+      item.captured !== false || !['created', 'authorized', 'failed'].includes(item.status))) {
+      throw new Error('Unclear payment status');
+    }
     if (paid && (!expectedPayment || paid.id === expectedPayment)) {
-      const exact = paymentId.test(paid.id) && paid.currency === 'INR' && paid.amount === booking.amount_paise &&
-        paid.amount_refunded === 0;
+      const exact = paid.status === 'captured' && paymentId.test(paid.id) && paid.currency === 'INR' &&
+        paid.amount === booking.amount_paise && paid.amount_refunded === 0;
       // An already released hold may now be occupied. Never promise a second guest that room.
       await env.DB.prepare(`
         UPDATE bookings SET status = CASE WHEN status = 'pending' AND ? = 1
@@ -249,8 +256,8 @@ async function refreshBooking(env: Env, booking: Booking, expectedPayment?: stri
         WHERE reference = ? AND order_id = ? AND status IN ('pending','expired','payment_review')
       `).bind(exact ? 1 : 0, paid.id, booking.reference, booking.order_id).run();
     } else if (!paid && booking.status === 'pending') {
-      const authorized = items.some(item => item.status === 'authorized');
-      if (booking.hold_until <= now && !authorized && !expectedPayment) {
+      awaitingCapture = items.some(item => item.status === 'authorized');
+      if (booking.hold_until <= now && !awaitingCapture && !expectedPayment) {
         // A signed capture may arrive while this lookup is still in flight.
         // Never release that room based on an earlier, empty payment list.
         await env.DB.prepare(`
@@ -272,7 +279,7 @@ async function refreshBooking(env: Env, booking: Booking, expectedPayment?: stri
     ).bind(booking.reference).run();
   }
   const current = (await getBooking(env, booking.reference)) ?? booking;
-  return awaitingCapture && current.status === 'expired' ? { ...current, awaiting_capture: true } : current;
+  return awaitingCapture ? { ...current, awaiting_capture: true } : current;
 }
 
 // Recover even if the guest closes the browser or a webhook is delayed.
@@ -284,7 +291,7 @@ export async function reconcileBookings(env: Env) {
   const { results } = await env.DB.prepare(`
     SELECT * FROM bookings
     WHERE (status = 'pending' AND COALESCE(payment_check_at, 0) <= ?
-           AND (order_id IS NOT NULL OR hold_until <= ?))
+           AND (order_id IS NOT NULL OR (link_id IS NULL AND hold_until <= ?)))
        OR (status = 'expired' AND order_id IS NOT NULL
            AND (hold_until >= ? OR capture_reported_at >= ?)
            AND COALESCE(payment_check_at, 0) <= CASE
@@ -299,19 +306,29 @@ export async function reconcileBookings(env: Env) {
       const updated = await refreshBooking(env, booking);
       await notifyBooking(env, updated);
     } catch {
+      // Rotate failed lookups to the back of the batch. Otherwise the same
+      // twelve unavailable orders can prevent any newer payments being seen.
+      await env.DB.prepare(`
+        UPDATE bookings SET payment_check_at = ?
+        WHERE reference = ? AND status IN ('pending', 'expired')
+          AND COALESCE(payment_check_at, 0) < ? AND COALESCE(capture_reported_at, 0) < ?
+      `).bind(now, booking.reference, now, now).run();
       console.error('Could not reconcile a reservation with Razorpay');
     }
   }
 }
 
-async function releaseFinishedHolds(env: Env, stay: Stay) {
+async function releaseFinishedHolds(env: Env, stay: Stay, ctx: ExecutionContext) {
   const { results } = await env.DB.prepare(`
     SELECT * FROM bookings WHERE room = ? AND status = 'pending'
       AND check_in < ? AND check_out > ? AND hold_until <= ?
     ORDER BY hold_until LIMIT 12
   `).bind(stay.room, stay.checkOut, stay.checkIn, Math.floor(Date.now() / 1000)).all<Booking>();
   // Keep a room held if its payment status could not be checked.
-  await Promise.allSettled(results.map((booking) => refreshBooking(env, booking)));
+  await Promise.allSettled(results.map(async booking => {
+    const updated = await refreshBooking(env, booking);
+    ctx.waitUntil(notifyBooking(env, updated));
+  }));
 }
 
 async function createOrRecoverOrder(env: Env, booking: Booking) {
@@ -386,7 +403,7 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
     return error('Enter your name and a valid email address.', 400);
   }
 
-  await releaseFinishedHolds(env, stay);
+  await releaseFinishedHolds(env, stay, ctx);
   const now = Math.floor(Date.now() / 1000);
   const lookup = () => env.DB.prepare('SELECT * FROM bookings WHERE idempotency_key = ?').bind(idempotency).first<Booking>();
   let booking = await lookup();
@@ -405,15 +422,18 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
   if (booking.room !== stay.room || booking.check_in !== stay.checkIn || booking.check_out !== stay.checkOut ||
       booking.guests !== (guests ?? null) || booking.guest_name !== guestName || booking.email !== email ||
       booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
-  if (booking.status === 'expired' && booking.order_id) {
-    // A delayed payment may have arrived since the previous availability check.
+  // A returning guest can get here before the webhook or the next timer
+  // tick. Reuse an unpaid order only after checking its payment attempts.
+  if (booking.order_id && (booking.status === 'expired' ||
+      (booking.status === 'pending' && booking.hold_until > now && booking.capture_reported_at == null))) {
     booking = await refreshBooking(env, booking);
   }
   if (booking.status === 'expired' && booking.capture_reported_at == null && !booking.awaiting_capture) {
     return json({ error: 'The hold has expired. Check your payment status before trying again.',
       code: 'checkout_expired', reference: booking.reference }, 409);
   }
-  if (booking.status !== 'pending' || booking.hold_until <= now || booking.capture_reported_at != null) {
+  if (booking.status !== 'pending' || booking.hold_until <= Math.floor(Date.now() / 1000) ||
+      booking.capture_reported_at != null || booking.awaiting_capture) {
     ctx.waitUntil(notifyBooking(env, booking));
     return json({ error: 'Check this booking before making another payment.',
       code: 'check_booking', reference: booking.reference }, 409);
@@ -755,19 +775,30 @@ async function adminCapacity(env: Env) {
   return limits;
 }
 
-async function adminOverview(env: Env, ctx: ExecutionContext) {
-  const upcoming = env.DB.prepare(`
+async function adminBookings(env: Env, after?: [string, number, string]) {
+  // Keep all sort keys in the cursor. A rejected hold can disappear between
+  // requests, and several stays may have been created in the same second.
+  const { results } = await env.DB.prepare(`
     SELECT reference, room, check_in AS checkIn, check_out AS checkOut, status, guests, guest_name AS guestName, email,
-      amount_paise / 100.0 AS total
+      amount_paise / 100.0 AS total, created_at
     FROM bookings WHERE check_out >= ? AND status IN ('confirmed', 'payment_review', 'pending')
-    ORDER BY check_in, created_at LIMIT 200
-  `).bind(indiaToday());
+    ${after ? 'AND (check_in, created_at, reference) > (?, ?, ?)' : ''}
+    ORDER BY check_in, created_at, reference LIMIT 201
+  `).bind(indiaToday(), ...(after ?? [])).all<{ checkIn: string; created_at: number; reference: string }>();
+  const last = results[199];
+  return {
+    bookings: results.slice(0, 200),
+    nextCursor: results.length > 200 ? [last.checkIn, last.created_at, last.reference].join(',') : null,
+  };
+}
 
+async function adminOverview(env: Env, ctx: ExecutionContext) {
   if (onlineEnabled(env)) {
     const pending = await env.DB.prepare(`
-      SELECT * FROM bookings WHERE status IN ('pending', 'payment_review')
-      ORDER BY created_at LIMIT 12
-    `).all<Booking>();
+      SELECT * FROM bookings WHERE status = 'pending'
+        AND (order_id IS NOT NULL OR (link_id IS NULL AND hold_until <= ?))
+      ORDER BY COALESCE(payment_check_at, 0), created_at LIMIT 12
+    `).bind(Math.floor(Date.now() / 1000)).all<Booking>();
     await Promise.allSettled(pending.results.map((booking) => refreshBooking(env, booking)));
   }
   ctx.waitUntil(retryBookingEmails(env));
@@ -777,9 +808,9 @@ async function adminOverview(env: Env, ctx: ExecutionContext) {
       SELECT id, room, check_in AS checkIn, check_out AS checkOut, units AS rooms, note
       FROM room_blocks WHERE check_out > ? ORDER BY check_in, room
     `).bind(indiaToday()).all(),
-    upcoming.all(),
+    adminBookings(env),
   ]);
-  return json({ rooms: limits, blocks: blocks.results, bookings: bookings.results });
+  return json({ rooms: limits, blocks: blocks.results, ...bookings });
 }
 
 function basicCredentials(header: string | null): Uint8Array<ArrayBuffer> | null {
@@ -825,6 +856,12 @@ async function adminRequest(request: Request, url: URL, env: Env, ctx: Execution
   const path = url.pathname;
   const method = request.method;
   if (method === 'GET' && path === '/api/admin/availability') return adminOverview(env, ctx);
+  if (method === 'GET' && path === '/api/admin/bookings') {
+    const [day, created, reference, extra] = (url.searchParams.get('after') || '').split(',');
+    if (!Number.isInteger(calendarDay(day)) || !/^\d+$/.test(created) || !Number.isSafeInteger(Number(created)) ||
+        !uuid.test(reference) || extra !== undefined) return error('Invalid reservation cursor.', 400);
+    return json(await adminBookings(env, [day, Number(created), reference]));
+  }
   if (method !== 'GET' && request.headers.get('Origin') !== url.origin) {
     return error('Use the Rexon Residency staff page to make changes.', 403);
   }
@@ -853,7 +890,7 @@ async function adminRequest(request: Request, url: URL, env: Env, ctx: Execution
     if (!stay || typeof units !== 'number' || !Number.isSafeInteger(units) || units < 1 || note.length > 180) {
       return error('Enter valid future dates, the number of rooms and an optional short note.', 400);
     }
-    if (onlineEnabled(env)) await releaseFinishedHolds(env, stay);
+    if (onlineEnabled(env)) await releaseFinishedHolds(env, stay, ctx);
     const id = crypto.randomUUID();
     const saved = await inventory(env, stay, `
       INSERT INTO room_blocks (id, room, check_in, check_out, units, note)
@@ -864,7 +901,7 @@ async function adminRequest(request: Request, url: URL, env: Env, ctx: Execution
       : error('There are too few available rooms for that block on one or more dates.', 409);
   }
   if (method === 'DELETE' && path.startsWith('/api/admin/blocks/')) {
-    const id = path.split('/').at(-1) ?? '';
+    const id = path.slice('/api/admin/blocks/'.length);
     if (!uuid.test(id)) return error('Room block not found.', 404);
     const deleted = await env.DB.prepare('DELETE FROM room_blocks WHERE id = ?').bind(id).run();
     return deleted.meta.changes ? json({ removed: true }) : error('Room block not found.', 404);
@@ -932,7 +969,7 @@ export default {
         }
         const stay = parseStay(Object.fromEntries(url.searchParams));
         if (!stay) return error('Choose valid check-in and check-out dates for this room.', 400);
-        await releaseFinishedHolds(env, stay);
+        await releaseFinishedHolds(env, stay, ctx);
         const row = await inventory(env, stay, 'SELECT available FROM slots').first<{ available: number }>();
         return json({ available: Boolean(row?.available), nights: stay.nights, total: stay.total });
       }

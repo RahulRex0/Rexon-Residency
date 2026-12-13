@@ -31,10 +31,11 @@ type Booking = {
   email: string;
   total: number;
 };
-type Overview = { rooms: Capacity; blocks: Block[]; bookings: Booking[] };
+type BookingPage = { bookings: Booking[]; nextCursor: string | null };
+type Overview = BookingPage & { rooms: Capacity; blocks: Block[] };
 type Gate = { kind: "loading" | "unauthorized" | "forbidden" | "error"; title: string; message: string };
 type Feedback = { message: string; failed?: boolean };
-type Action = "capacity" | "block" | "remove" | "refresh";
+type Action = "capacity" | "block" | "remove" | "refresh" | "bookings";
 
 const loadingGate: Gate = {
   kind: "loading",
@@ -107,9 +108,9 @@ function dateInputValue(date: Date) {
   return [year, month, day].join("-");
 }
 
-function followingDay(day: string) {
+function departure(day: string, nights: number) {
   const time = indiaMidnight(day).getTime();
-  if (!Number.isNaN(time)) return dateInputValue(new Date(time + 86_400_000));
+  if (!Number.isNaN(time)) return dateInputValue(new Date(time + nights * 86_400_000));
 }
 
 function FeedbackText({ value, refresh = false }: { value?: Feedback; refresh?: boolean }) {
@@ -209,20 +210,24 @@ export default function Availability() {
     if (gate.kind === "unauthorized" || gate.kind === "forbidden") accessHeading.current?.focus();
   }, [gate.kind]);
 
-  async function mutate<T>(action: Action, change: () => Promise<T>, apply: (result: T) => void, success: string) {
+  async function runAction<T>(action: Action, operation: () => Promise<T>, apply: (result: T) => void, success: string) {
     if (!data || inFlight.current || connectionLost) return;
     inFlight.current = true;
     setBusy(true);
     setFeedback((current) => ({ ...current, [action]: undefined }));
 
     try {
-      apply(await change());
+      apply(await operation());
       setFeedback((current) => ({ ...current, [action]: { message: success } }));
     } catch (error) {
       const authorization = errorGate(error);
       if (authorization) {
         setData(null);
         setGate(authorization);
+      } else if (action === "bookings") {
+        setFeedback((current) => ({ ...current, bookings: {
+          message: "Could not load more reservations. Try again.", failed: true,
+        } }));
       } else {
         const uncertain = !(error instanceof RequestError) || error.status >= 500 || error.status < 400;
         if (uncertain) setConnectionLost(true);
@@ -240,7 +245,7 @@ export default function Availability() {
   function saveCapacity(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const rooms = { ac: Number(capacity.ac), "non-ac": Number(capacity["non-ac"]) };
-    void mutate("capacity", () => request<{ rooms: Capacity }>("/api/admin/capacity", {
+    void runAction("capacity", () => request<{ rooms: Capacity }>("/api/admin/capacity", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(rooms),
@@ -252,6 +257,15 @@ export default function Availability() {
 
   function addBlock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    // Staff may leave this form open across midnight in India.
+    const currentDay = dateInputValue(new Date());
+    setToday(currentDay);
+    if (checkIn < currentDay) {
+      setFeedback((current) => ({ ...current, block: {
+        message: "That check-in date has passed. Choose a new date.", failed: true,
+      } }));
+      return;
+    }
     const form = event.currentTarget;
     const fields = new FormData(form);
     const block: BlockDetails = {
@@ -262,7 +276,7 @@ export default function Availability() {
       note: String(fields.get("note") || "").trim(),
     };
 
-    void mutate("block", () => request<{ block: Block }>("/api/admin/blocks", {
+    void runAction("block", () => request<{ block: Block }>("/api/admin/blocks", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(block),
@@ -274,12 +288,22 @@ export default function Availability() {
   }
 
   function removeBlock(id: string) {
-    void mutate("remove", () => request<{ removed: true }>("/api/admin/blocks/" + encodeURIComponent(id), {
+    void runAction("remove", () => request<{ removed: true }>("/api/admin/blocks/" + encodeURIComponent(id), {
       method: "DELETE",
     }), () => {
       setData((current) => current && { ...current, blocks: current.blocks.filter((block) => block.id !== id) });
       blocksHeading.current?.focus();
     }, "Room block removed.");
+  }
+
+  function loadMoreBookings() {
+    const after = data?.nextCursor;
+    if (!after) return;
+    void runAction("bookings", () => request<BookingPage>("/api/admin/bookings?after=" + encodeURIComponent(after)), (page) => {
+      setData((current) => current && {
+        ...current, bookings: [...current.bookings, ...page.bookings], nextCursor: page.nextCursor,
+      });
+    }, "Reservations updated.");
   }
 
   const disabled = busy || connectionLost;
@@ -344,7 +368,7 @@ export default function Availability() {
 
             <section className="admin-card" aria-labelledby="block-title">
               <h2 id="block-title">Block rooms for a stay</h2>
-              <p className="admin-section-note" id="dates-note">Enter India local dates. Rooms can be booked again on the check-out date.</p>
+              <p className="admin-section-note" id="dates-note">Enter India local dates for up to 365 nights. Rooms can be booked again on the check-out date.</p>
               <form id="block-form" onSubmit={addBlock}>
                 <fieldset disabled={disabled}>
                   <div className="admin-form-grid">
@@ -363,7 +387,8 @@ export default function Availability() {
                         value={checkIn} onChange={(event) => setCheckIn(event.currentTarget.value)} />
                     </label>
                     <label>Check-out
-                      <input name="checkOut" type="date" min={followingDay(checkIn || today)} aria-describedby="dates-note" required />
+                      <input name="checkOut" type="date" min={departure(checkIn || today, 1)}
+                        max={checkIn ? departure(checkIn, 365) : undefined} aria-describedby="dates-note" required />
                     </label>
                     <label className="admin-field-wide">Staff note <span>(optional)</span>
                       <input name="note" type="text" maxLength={180} />
@@ -433,6 +458,12 @@ export default function Availability() {
                 ))}
               </Table>
             )}
+            {data.nextCursor && (
+              <button type="button" className="button button-outline" disabled={disabled} onClick={loadMoreBookings}>
+                Show more reservations
+              </button>
+            )}
+            <FeedbackText value={feedback.bookings} />
           </section>
         </>
       )}

@@ -14,7 +14,7 @@ function Calendar({ from, until, arrival, departure, choose, close }: {
   from: string; until?: string; arrival: string; departure: string; choose: (date: string) => void; close: () => void;
 }) {
   const value = until ? departure : arrival;
-  const [month, setMonth] = useState(() => parseDate((value || from).slice(0, 7) + "-01")!);
+  const [month, setMonth] = useState(() => parseDate((value >= from ? value : from).slice(0, 7) + "-01")!);
   const year = month.getUTCFullYear();
   const index = month.getUTCMonth();
   const days = new Date(Date.UTC(year, index + 1, 0)).getUTCDate();
@@ -57,17 +57,23 @@ export default function StaySearch() {
   const [departure, setDeparture] = useState("");
   const [picker, setPicker] = useState<"in" | "out" | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const today = todayInIndia();
+  const [today, setToday] = useState(todayInIndia);
   const lastDay = parseDate(arrival || today)!;
   lastDay.setUTCDate(lastDay.getUTCDate() + 365);
 
   function show(which: "in" | "out") {
-    setPicker(which);
+    const current = todayInIndia();
+    setToday(current);
+    setPicker(arrival && arrival < current ? "in" : which);
     dialog.current?.showModal();
   }
 
   function choose(date: string) {
+    // The tab or the picker itself can stay open past midnight at the hotel.
+    const current = todayInIndia();
+    setToday(current);
     if (picker === "in") {
+      if (date < current) return;
       setArrival(date);
       if (!stayNights(date, departure)) {
         setDeparture("");
@@ -75,7 +81,12 @@ export default function StaySearch() {
         return;
       }
     } else {
-      if (arrival < today) setArrival(today);
+      if (arrival && arrival < current) {
+        setPicker("in");
+        return;
+      }
+      if (date <= current) return;
+      if (!arrival) setArrival(current);
       setDeparture(date);
     }
     dialog.current?.close();
@@ -84,9 +95,10 @@ export default function StaySearch() {
   return (
     <form className="stay-search content" method="get" action="/book" aria-label="Plan your stay"
       onSubmit={event => {
-        if (arrival < today || !stayNights(arrival, departure)) {
+        const needsArrival = arrival < todayInIndia();
+        if (needsArrival || !stayNights(arrival, departure)) {
           event.preventDefault();
-          show(arrival < today ? "in" : "out");
+          show(needsArrival ? "in" : "out");
         }
       }}>
       <input type="hidden" name="checkIn" value={arrival}/>
@@ -126,7 +138,7 @@ export default function StaySearch() {
       <button className="button button-dark search-submit" type="submit"><Icon name="search" /> Check rates</button>
       <dialog ref={dialog} aria-labelledby="pick-date" onClose={() => setPicker(null)}
         onClick={event => { if (event.currentTarget === event.target) dialog.current?.close(); }}>
-        {picker && <Calendar key={picker} arrival={arrival} departure={departure}
+        {picker && <Calendar key={picker + today} arrival={arrival} departure={departure}
           from={picker === "in" ? today : nextDay(arrival >= today ? arrival : today)}
           until={picker === "in" ? undefined : lastDay.toISOString().slice(0, 10)}
           choose={choose} close={() => dialog.current?.close()}/>}

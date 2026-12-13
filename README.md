@@ -18,6 +18,22 @@ For the site and booking APIs together, run `npm run preview`. This builds the a
 
 `npm run typecheck` checks the Next.js and Worker source. `npm run build` exports the pages to `out/` and packages the Worker as `dist/server/index.js`. The property photos are in `public/assets/`, with sources listed in [photo credits](public/assets/photo-credits.txt).
 
+## Run the tests
+
+Use Node.js 22.12 or later, OpenSSL, and PostgreSQL with `initdb` and `pg_ctl` on your PATH. Run as a regular user so PostgreSQL can start its temporary cluster. From the repository root, install the app, the Heroku mail adapter and the Chromium test browser, then run the checks.
+
+```sh
+npm ci
+npm ci --prefix heroku
+npx playwright install --only-shell chromium
+npm run typecheck
+npm test
+```
+
+`npm test` builds the production pages and Worker, then runs the server and browser suites. After a build you can run either suite separately with `npm run test:server` or `npm run test:browser`. Rebuild after changing app or Worker code.
+
+The tests use disposable local PostgreSQL and D1 databases. Razorpay, Gmail and Resend are simulated. The full browser checkout uses a temporary HTTPS server on loopback to exercise the Heroku handler, payment verification, receipt cookie and staff dashboard together. It requires no hotel credentials. Pull requests to `main` run these checks without deploying.
+
 ## Deployment configuration
 
 Use a Cloudflare D1 database bound as `DB`. Set the database name and ID in your deployment configuration, then apply the SQL migrations in order. Serve the staff dashboard over HTTPS and configure `ADMIN_USERNAME` and `ADMIN_PASSWORD` as Worker secrets.
@@ -35,7 +51,7 @@ Checkout is off by default. For live booking, configure the following in the Wor
 
 Set payment capture to automatic. Subscribe the Razorpay webhook at `/api/booking/webhook` to `payment.captured` and `order.paid`. Use a separate random webhook secret. Add date blocks for existing reservations before opening online checkout.
 
-The server holds one room for 20 minutes and calculates the INR amount in paise. A definitive rejection with an empty receipt lookup releases the unused hold. If the order request times out, the guest can retry using the same reference. After an unpaid hold expires, the guest must check availability before starting a new payment.
+The server holds one room for 20 minutes and calculates the INR amount in paise. A definitive rejection with an empty receipt lookup releases the unused hold. If the order request times out, the guest can retry using the same reference. Before reopening an existing order, the server checks for payments. An authorization or capture takes the guest to booking status. If the lookup fails, checkout stays closed until the payment can be checked. After an unpaid hold expires, the guest must check availability before starting a new payment.
 
 The server verifies checkout and webhook signatures separately. Only a captured payment matching the stored order, currency and amount can confirm a reservation. The host checks pending orders every minute and continues checking expired orders at longer intervals for three days. A signed capture starts another round of checks if the payments API has yet to show the charge. Late captures for released rooms and payment discrepancies trigger a staff-only email. Verify the payment in Razorpay and check availability in the dashboard before assigning a room or arranging a refund.
 
@@ -59,7 +75,6 @@ The build creates a Procfile in the slug. The shared web server routes the host'
 
 - The hotel uses up to two connections to DATABASE_URL. Its tables live in the rexon schema. The two applications share the same database role, plan, memory and deployment lifecycle.
 - Configure REXON_ADMIN_USERNAME and REXON_ADMIN_PASSWORD as private app settings for staff access. The hotel uses the REXON_ prefix on the payment and notification settings above and sets its own public origin. Checkout stays off until it is explicitly enabled and all required settings are present.
-- For local database integration tests, run npm run build, make pg available to Node, and run node --test heroku/postgres.test.mjs with PostgreSQL utilities on PATH. Tests run a disposable local cluster and mock payments and email.
 
 ### Automatic releases
 
