@@ -54,8 +54,8 @@ async function readyToPay(page, outcome = 'dismiss') {
 test('booking service outage leaves an editable phone estimate', async ({ page }) => {
   await page.route('**/api/booking/config', route => route.abort());
   await page.goto(formUrl);
-  await expect(page.getByRole('heading', { name: 'Reserve by phone' })).toBeVisible();
   await expect(page.locator('.booking-estimate')).toContainText('₹3,520');
+  await expect(page.getByRole('heading', { level: 1, name: 'Book your stay', exact: true })).toBeVisible();
   await page.getByLabel('Room type').selectOption('non-ac');
   await expect(page.locator('.booking-estimate')).toContainText('₹2,520');
   await expect(page.getByRole('region', { name: 'Phone reservation' }).getByRole('link')).toHaveAttribute('href', /^tel:/);

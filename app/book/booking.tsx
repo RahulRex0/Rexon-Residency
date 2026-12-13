@@ -833,8 +833,7 @@ export default function Booking() {
       <header className="booking-heading">
         <div>
           <p>Kattappana, Kerala</p>
-          <h1>{view.kind === 'status' ? 'Your booking'
-            : view.kind === 'form' && !view.options.online ? 'Reserve by phone' : 'Book your stay'}</h1>
+          <h1>{view.kind === 'status' ? 'Your booking' : 'Book your stay'}</h1>
         </div>
         {view.kind === 'form' && <a className="booking-return" href="/#rooms">Back to rooms</a>}
       </header>
@@ -846,8 +845,7 @@ export default function Booking() {
       {view.kind === 'form' && <BookingForm {...view.options} />}
       {view.kind === 'status' && <StatusCard reference={view.reference} />}
       <noscript>
-        <section className="booking-card booking-message">
-          <h2>Reserve by phone</h2>
+        <section className="booking-card booking-message" aria-label="Phone reservation">
           <p>Call Rexon Residency to check room availability and reserve your stay.</p>
           <div className="actions">
             <a className="button button-dark" href={phoneLink}>Call {phone}</a>
