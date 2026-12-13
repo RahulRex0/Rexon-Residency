@@ -52,7 +52,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS bookings_confirmation_ix ON rexon.bookings(con
 
 -- Leave historical reservations without a recorded guest count unchanged.
 ALTER TABLE rexon.bookings
-  ADD COLUMN IF NOT EXISTS guests smallint CHECK (guests IN (1, 2, 3));
+  ADD COLUMN IF NOT EXISTS guests smallint CHECK (guests IN (1, 2, 3)),
+  ADD COLUMN IF NOT EXISTS client_key text;
+
+CREATE INDEX IF NOT EXISTS bookings_unpaid_client_ix
+  ON rexon.bookings (client_key, status, hold_until, check_in, check_out);
+CREATE INDEX IF NOT EXISTS bookings_unpaid_email_ix
+  ON rexon.bookings (email, status, hold_until, check_in, check_out);
+CREATE INDEX IF NOT EXISTS bookings_unpaid_active_ix ON rexon.bookings (status, hold_until);
+CREATE INDEX IF NOT EXISTS bookings_created_ix ON rexon.bookings (created_at);
+CREATE INDEX IF NOT EXISTS bookings_client_created_ix ON rexon.bookings (client_key, created_at);
 
 ALTER TABLE rexon.bookings
   ADD COLUMN IF NOT EXISTS awaiting_capture smallint CHECK (awaiting_capture IN (0, 1));

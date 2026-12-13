@@ -8,6 +8,7 @@ import { createDatabase, migrate } from './postgres.mjs';
 const settings = [
   'ADMIN_USERNAME', 'ADMIN_PASSWORD', 'BOOKING_ENABLED',
   'RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET',
+  'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY',
   'RESEND_API_KEY', 'BOOKING_EMAIL_FROM', 'BOOKING_NOTIFICATION_EMAIL',
 ];
 
@@ -37,6 +38,16 @@ function reject(req, res, status) {
   }
   res.writeHead(status, { 'Cache-Control': 'no-store' });
   res.end();
+}
+
+function clientAddress(req) {
+  const forwarded = Array.isArray(req.headers['x-forwarded-for'])
+    ? req.headers['x-forwarded-for'].at(-1)
+    : req.headers['x-forwarded-for'];
+  // Heroku appends the network peer as the final X-Forwarded-For element.
+  // Never trust that client-controlled header outside a Heroku dyno.
+  if (process.env.DYNO) return forwarded?.split(',').at(-1)?.trim();
+  return req.socket.remoteAddress;
 }
 
 export async function createHotel(pool, origin) {
@@ -107,6 +118,10 @@ export async function createHotel(pool, origin) {
       const headers = new Headers();
       for (const name of ['authorization', 'origin', 'content-type', 'idempotency-key', 'if-none-match', 'x-razorpay-signature']) {
         if (req.headers[name]) headers.set(name, req.headers[name]);
+      }
+      if (url.pathname === '/api/bookings') {
+        const address = clientAddress(req);
+        if (address) headers.set('CF-Connecting-IP', address);
       }
       if (url.pathname === '/booking-confirmed' && req.headers.cookie) {
         headers.set('cookie', req.headers.cookie);

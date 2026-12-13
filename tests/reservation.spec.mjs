@@ -30,6 +30,8 @@ test('a paid stay appears on the receipt, on refresh and in the staff dashboard'
   const settings = {
     REXON_BOOKING_ENABLED: 'true', REXON_RAZORPAY_KEY_ID: 'rzp_live_fixture',
     REXON_RAZORPAY_KEY_SECRET: 'dummy', REXON_RAZORPAY_WEBHOOK_SECRET: 'dummy-hook',
+    REXON_TURNSTILE_SITE_KEY: '1x00000000000000000000AA',
+    REXON_TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
     REXON_GMAIL_APP_PASSWORD: '', REXON_RESEND_API_KEY: 'dummy',
     REXON_BOOKING_EMAIL_FROM: 'hotel@example.org', REXON_BOOKING_NOTIFICATION_EMAIL: 'desk@example.org',
     REXON_ADMIN_USERNAME: 'staff', REXON_ADMIN_PASSWORD: 'test-only',
@@ -46,6 +48,9 @@ test('a paid stay appears on the receipt, on refresh and in the staff dashboard'
     const origin = 'https://127.0.0.1:' + server.address().port;
     process.env = { ...original, ...settings };
     globalThis.fetch = async (url, options) => {
+      if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
+        return Response.json({ success: true, hostname: '127.0.0.1', action: 'booking' });
+      }
       if (url === 'https://api.razorpay.com/v1/orders?count=1') return Response.json({ items: [] });
       if (url === 'https://api.razorpay.com/v1/orders' && options.method === 'POST') {
         return Response.json({ ...JSON.parse(options.body), id: payment.order_id, status: 'created' });
@@ -60,6 +65,14 @@ test('a paid stay appears on the receipt, on refresh and in the staff dashboard'
     };
     server.on('request', await createHotel(pool, origin));
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.fulfill({
+      contentType: 'application/javascript',
+      body: `window.turnstile = {
+        render(element, options) { this.options = options; queueMicrotask(() => options.callback('turnstile-fixture')); return 'fixture'; },
+        reset() { queueMicrotask(() => this.options.callback('turnstile-fixture')); },
+        remove() {}
+      };`,
+    }));
     const signature = createHmac('sha256', settings.REXON_RAZORPAY_KEY_SECRET)
       .update(payment.order_id + '|' + payment.id).digest('hex');
     await page.route('https://checkout.razorpay.com/v1/checkout.js', route => route.fulfill({
@@ -71,7 +84,8 @@ test('a paid stay appears on the receipt, on refresh and in the staff dashboard'
           razorpay_order_id: this.options.order_id, razorpay_signature: '${signature}' }); }
       };`,
     }));
-    await page.goto(origin + '/book?room=non-ac&checkIn=2099-08-01&checkOut=2099-08-03&guests=3');
+    const bookingYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format()) + 1;
+    await page.goto(origin + `/book?room=non-ac&checkIn=${bookingYear}-08-01&checkOut=${bookingYear}-08-03&guests=3`);
     await page.getByLabel('Full name').fill('Browser Guest');
     await page.getByLabel('Email address').fill('guest@example.org');
     const verification = page.waitForResponse('**/api/booking/verify');

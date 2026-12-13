@@ -5,7 +5,7 @@ import { currency, phone, phoneLink, rooms } from '../hotel';
 import { defaultGuests, guestCounts, guestLabel, parseGuestCount, type GuestCount } from '../guests';
 import { Icon } from '../icons';
 import { RoomFeatures } from '../room-features';
-import { nextDay, parseDate, stayNights, todayInIndia } from '../dates';
+import { lastCheckIn, nextDay, parseDate, stayNights, todayInIndia } from '../dates';
 
 type Room = keyof typeof rooms;
 type Stay = { room: Room; guests: GuestCount | null; checkIn: string; checkOut: string };
@@ -13,6 +13,7 @@ type Quote = { stay: Stay; nights: number; total: number };
 type BookingOptions = {
   initialStay: Stay;
   online: boolean;
+  turnstileSiteKey: string | null;
   autoCheck: boolean;
   adjusted: boolean;
 };
@@ -56,9 +57,25 @@ type RazorpayCheckout = new (options: {
   open(): void;
 };
 
+type TurnstileApi = {
+  render(container: HTMLElement, options: {
+    sitekey: string;
+    action: 'booking';
+    appearance: 'interaction-only';
+    callback(token: string): void;
+    'expired-callback'(): void;
+    'error-callback'(): void;
+  }): string;
+  reset(widgetId: string): void;
+  remove(widgetId: string): void;
+};
+
+type ProviderWindow = Window & { Razorpay?: RazorpayCheckout; turnstile?: TurnstileApi };
+let turnstileLoader: Promise<TurnstileApi> | null = null;
+
 // Load the payment provider only when the guest chooses to pay, before holding a room.
 function loadRazorpay(): Promise<RazorpayCheckout> {
-  const checkoutWindow = window as Window & { Razorpay?: RazorpayCheckout };
+  const checkoutWindow = window as ProviderWindow;
   if (checkoutWindow.Razorpay) return Promise.resolve(checkoutWindow.Razorpay);
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
@@ -79,18 +96,41 @@ function loadRazorpay(): Promise<RazorpayCheckout> {
   });
 }
 
+function loadTurnstile(): Promise<TurnstileApi> {
+  const providerWindow = window as ProviderWindow;
+  if (providerWindow.turnstile) return Promise.resolve(providerWindow.turnstile);
+  if (turnstileLoader) return turnstileLoader;
+  turnstileLoader = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    function fail() {
+      script.remove();
+      turnstileLoader = null;
+      reject(new Error('Verification could not load. Please retry or call us to book.'));
+    }
+    script.onload = () => providerWindow.turnstile ? resolve(providerWindow.turnstile) : fail();
+    script.onerror = fail;
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    script.async = true;
+    script.defer = true;
+    document.head.appendChild(script);
+  });
+  return turnstileLoader;
+}
+
 function isRoom(room: unknown): room is Room {
   return room === 'ac' || room === 'non-ac';
 }
 
-function bookingOptions(query: URLSearchParams, online: boolean): BookingOptions {
+function bookingOptions(query: URLSearchParams, turnstileSiteKey: string | null): BookingOptions {
+  const online = turnstileSiteKey !== null;
   const room = query.get('room');
   const counts = query.getAll('guests');
   const guests = counts.length === 0 ? defaultGuests : counts.length === 1 ? parseGuestCount(counts[0]) : null;
   const arrival = query.get('checkIn');
   const departure = query.get('checkOut');
   const today = todayInIndia();
-  const checkIn = arrival && arrival >= today && nextDay(arrival) ? arrival : today;
+  const lastArrival = lastCheckIn(today);
+  const checkIn = arrival && arrival >= today && arrival <= lastArrival && nextDay(arrival) ? arrival : today;
   const checkOut = arrival === checkIn && departure && stayNights(checkIn, departure) ? departure : nextDay(checkIn);
   const suppliedDates = arrival !== null || departure !== null;
   const adjusted = (room !== null && !isRoom(room)) ||
@@ -98,6 +138,7 @@ function bookingOptions(query: URLSearchParams, online: boolean): BookingOptions
   return {
     initialStay: { room: isRoom(room) ? room : 'ac', guests, checkIn, checkOut },
     online,
+    turnstileSiteKey,
     autoCheck: online && suppliedDates && !adjusted && guests !== null,
     adjusted,
   };
@@ -165,7 +206,7 @@ type Availability =
   | { kind: 'checking' | 'unavailable' | 'error'; message: string }
   | { kind: 'available'; quote: Quote; message: string };
 
-function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOptions) {
+function BookingForm({ initialStay, online, turnstileSiteKey, autoCheck, adjusted }: BookingOptions) {
   const [stay, setStay] = useState(initialStay);
   const [availability, setAvailability] = useState<Availability>({ kind: 'idle' });
   const [submitting, setSubmitting] = useState<'opening' | 'verifying' | null>(null);
@@ -178,7 +219,11 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   const availabilityRequest = useRef<AbortController | null>(null);
   const checkoutRequest = useRef<AbortController | null>(null);
   const checkouts = useRef(new Map<string, { key: string; reference?: string }>());
+  const turnstileContainer = useRef<HTMLDivElement>(null);
+  const turnstileWidget = useRef<string | null>(null);
+  const challengeToken = useRef('');
   const minimum = todayInIndia();
+  const maximum = lastCheckIn(minimum);
   const selected = rooms[stay.room];
   const nights = stay.checkIn >= minimum ? stayNights(stay.checkIn, stay.checkOut) : 0;
   const quote = availability.kind === 'available' ? availability.quote : null;
@@ -194,6 +239,45 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     };
   }, [autoCheck, initialStay]);
 
+  useEffect(() => {
+    if (!online || !turnstileSiteKey || !quote) return;
+    let active = true;
+    void loadTurnstile().then((turnstile) => {
+      if (!active || !turnstileContainer.current || turnstileWidget.current) return;
+      turnstileWidget.current = turnstile.render(turnstileContainer.current, {
+        sitekey: turnstileSiteKey,
+        action: 'booking',
+        appearance: 'interaction-only',
+        callback: (token) => { if (active) challengeToken.current = token; },
+        'expired-callback': () => { if (active) challengeToken.current = ''; },
+        'error-callback': () => {
+          if (!active) return;
+          challengeToken.current = '';
+          setCheckoutError('Verification could not finish. Please retry or call us to book.');
+        },
+      });
+    }).catch(() => {
+      if (active) {
+        setAvailability({ kind: 'error', message: 'Verification could not load. Check availability again or call us to book.' });
+      }
+    });
+    return () => {
+      active = false;
+      const widget = turnstileWidget.current;
+      const turnstile = (window as ProviderWindow).turnstile;
+      if (widget && turnstile) turnstile.remove(widget);
+      turnstileWidget.current = null;
+      challengeToken.current = '';
+    };
+  }, [online, turnstileSiteKey, quote]);
+
+  function resetChallenge() {
+    challengeToken.current = '';
+    const widget = turnstileWidget.current;
+    const turnstile = (window as ProviderWindow).turnstile;
+    if (widget && turnstile) turnstile.reset(widget);
+  }
+
   function changeStay(nextStay: Stay) {
     availabilityRequest.current?.abort();
     availabilityRequest.current = null;
@@ -208,7 +292,8 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     if (nextStay.guests !== null) url.searchParams.set('guests', String(nextStay.guests));
     // Only explicit, valid dates should trigger an availability check on reload.
     const datesChanged = nextStay.checkIn !== stay.checkIn || nextStay.checkOut !== stay.checkOut;
-    if (datesChanged && nextStay.checkIn >= minimum && stayNights(nextStay.checkIn, nextStay.checkOut)) {
+    if (datesChanged && nextStay.checkIn >= minimum && nextStay.checkIn <= maximum &&
+        stayNights(nextStay.checkIn, nextStay.checkOut)) {
       url.searchParams.set('checkIn', nextStay.checkIn);
       url.searchParams.set('checkOut', nextStay.checkOut);
     } else if (datesChanged) {
@@ -220,9 +305,9 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
   }
 
   function validateDates(form: HTMLFormElement) {
-    const badArrival = !parseDate(stay.checkIn) || stay.checkIn < todayInIndia();
+    const badArrival = !parseDate(stay.checkIn) || stay.checkIn < todayInIndia() || stay.checkIn > maximum;
     const badDeparture = !stayNights(stay.checkIn, stay.checkOut);
-    checkInField.current?.setCustomValidity(badArrival ? 'Choose a check-in date on or after today.' : '');
+    checkInField.current?.setCustomValidity(badArrival ? 'Choose a check-in date within the next three years.' : '');
     checkOutField.current?.setCustomValidity(badDeparture ? 'Choose a stay of 1 to 365 nights.' : '');
     return form.reportValidity();
   }
@@ -276,9 +361,16 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     }
     if (!email) return;
 
-    const body = JSON.stringify({ ...currentQuote.stay, expectedTotal: currentQuote.total, guestName: name, email });
+    const details = { ...currentQuote.stay, expectedTotal: currentQuote.total, guestName: name, email };
+    const bookingIdentity = JSON.stringify(details);
     const previousPage = window.location.href;
-    const previousCheckout = checkouts.current.get(body);
+    const previousCheckout = checkouts.current.get(bookingIdentity);
+    const challenge = previousCheckout?.reference ? undefined : challengeToken.current;
+    if (!previousCheckout?.reference && !challenge) {
+      setCheckoutError('Complete the verification before starting checkout.');
+      return;
+    }
+    const body = JSON.stringify({ ...details, ...(challenge && { challengeToken: challenge }) });
     const controller = new AbortController();
     checkoutRequest.current = controller;
     setSubmitting('opening');
@@ -290,7 +382,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       if (checkoutRequest.current !== controller) return;
       // A retry, even after editing and restoring the form, must use the same order.
       const key = previousCheckout?.key ?? crypto.randomUUID();
-      if (!previousCheckout) checkouts.current.set(body, { key });
+      if (!previousCheckout) checkouts.current.set(bookingIdentity, { key });
       const headers = { 'Content-Type': 'application/json', 'Idempotency-Key': key };
       const result = await api('/api/bookings', fallback, controller, { method: 'POST', headers, body });
       if (checkoutRequest.current !== controller) return;
@@ -301,7 +393,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           result.currency !== 'INR' || amount !== currentQuote.total * 100 || !positiveInteger(holdUntil)) {
         throw new Error(fallback);
       }
-      checkouts.current.set(body, { key, reference });
+      checkouts.current.set(bookingIdentity, { key, reference });
       setPendingReference(reference);
       const timeout = holdUntil - Math.ceil(Date.now() / 1000);
       if (timeout <= 0) throw new Error('The room hold has ended. Check your booking status before trying again.');
@@ -342,6 +434,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       window.location.replace('/book?reference=' + reference);
     } catch (error) {
       if (checkoutRequest.current === controller) {
+        resetChallenge();
         if (window.location.href !== previousPage) window.history.replaceState(window.history.state, '', previousPage);
         // Only a definitive server response can retire this key. A timeout or a
         // closed checkout can still be followed by a successful payment.
@@ -355,13 +448,13 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
         if (error instanceof ApiError && error.status === 409 && error.data.code === 'checkout_expired' &&
             typeof reference === 'string' && uuid.test(reference) &&
             (!previousCheckout?.reference || previousCheckout.reference === reference)) {
-          checkouts.current.delete(body);
+          checkouts.current.delete(bookingIdentity);
           setPendingReference(reference);
           setAvailability({ kind: 'idle' });
           setCheckoutError('Your room hold expired. If you were charged or payment is pending, call us before paying again. Otherwise, check availability again.');
         } else if (error instanceof ApiError && error.status === 503 && error.data.code === 'checkout_rejected' &&
                    !previousCheckout?.reference) {
-          checkouts.current.delete(body);
+          checkouts.current.delete(bookingIdentity);
           setAvailability({ kind: 'idle' });
           setCheckoutError('Razorpay couldn’t start checkout. Check availability again to retry or call us to book.');
         } else {
@@ -417,11 +510,11 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
       <div className="date-fields">
         <div className="booking-field">
           <label htmlFor="check-in">Check-in</label>
-          <input ref={checkInField} id="check-in" name="checkIn" type="date" value={stay.checkIn} min={minimum}
+          <input ref={checkInField} id="check-in" name="checkIn" type="date" value={stay.checkIn} min={minimum} max={maximum}
             required aria-describedby="date-note"
             onChange={(event) => {
               const checkIn = event.currentTarget.value;
-              const checkOut = checkIn && checkIn >= minimum && stay.checkOut <= checkIn
+              const checkOut = checkIn && checkIn >= minimum && checkIn <= maximum && stay.checkOut <= checkIn
                 ? nextDay(checkIn) : stay.checkOut;
               changeStay({ ...stay, checkIn, checkOut });
             }} />
@@ -437,7 +530,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
         {adjusted && stay === initialStay
           ? 'We adjusted your selection. Please review the room and dates.'
           : !nights
-            ? 'Choose 1 to 365 nights, starting today or later.'
+            ? 'Choose 1 to 365 nights, starting within the next three years.'
             : 'Dates are in local time in India.'}
       </p>
     </>
@@ -501,6 +594,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
             <label htmlFor="guest-email">Email address</label>
             <input ref={guestEmail} id="guest-email" name="email" type="email" autoComplete="email" maxLength={254} required />
           </div>
+          <div ref={turnstileContainer} className="booking-challenge" aria-label="Checkout verification" />
           <p className="booking-note">We’ll email your booking confirmation once we verify your payment.</p>
           <button className="button button-dark booking-submit" type="submit" disabled={!!submitting}>
             {submitting === 'verifying' ? 'Verifying payment…' : submitting ? 'Opening Razorpay…'
@@ -709,10 +803,13 @@ export default function Booking() {
     async function openBooking() {
       try {
         const config = await api('/api/booking/config', 'Online booking is unavailable.', controller);
-        if (active) setView({ kind: 'form', options: bookingOptions(query, config.enabled === true) });
+        const siteKey = config.enabled === true && typeof config.turnstileSiteKey === 'string' &&
+          config.turnstileSiteKey.length > 0 && config.turnstileSiteKey.length <= 100
+          ? config.turnstileSiteKey : null;
+        if (active) setView({ kind: 'form', options: bookingOptions(query, siteKey) });
       } catch {
         // Phone reservations remain available if the booking service cannot be reached.
-        if (active) setView({ kind: 'form', options: bookingOptions(query, false) });
+        if (active) setView({ kind: 'form', options: bookingOptions(query, null) });
       }
     }
 

@@ -287,6 +287,11 @@
   padding-inline-end: .7rem;
 }
 
+.booking-challenge {
+  min-block-size: 4.1rem;
+  margin-block: .35rem .85rem;
+}
+
 .booking-summary {
   overflow: hidden;
 }

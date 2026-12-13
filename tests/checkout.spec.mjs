@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 
-const stay = { room: 'ac', checkIn: '2099-03-01', checkOut: '2099-03-03', guests: 3 };
+const bookingYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format()) + 1;
+const stay = { room: 'ac', checkIn: `${bookingYear}-03-01`, checkOut: `${bookingYear}-03-03`, guests: 3 };
 const formUrl = '/book?' + new URLSearchParams(stay);
 const reference = 'ea4f8310-1f61-43b5-ae51-5ad49f6304bb';
 const statusUrl = '/book?reference=' + reference;
@@ -11,13 +12,23 @@ const order = {
   holdUntil: Math.floor(Date.now() / 1000) + 1200,
 };
 const payment = { razorpay_order_id: order.orderId, razorpay_payment_id: 'pay_example', razorpay_signature: 'fixture' };
+const turnstileSiteKey = '1x00000000000000000000AA';
 const pay = page => page.getByRole('button', { name: /Pay .* with Razorpay/ });
 const recheck = page => page.getByRole('button', { name: 'Check availability' });
 
 test.beforeEach(async ({ page }) => {
   // Never contact the payment provider, even if the guest clicks Pay before the stub is installed.
   await page.route('https://checkout.razorpay.com/**', route => route.abort());
-  await page.route('**/api/booking/config', route => route.fulfill({ json: { enabled: true } }));
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.fulfill({
+    contentType: 'application/javascript',
+    body: `window.turnstile = {
+      render(element, options) { this.options = options; queueMicrotask(() => options.callback('turnstile-fixture')); return 'fixture'; },
+      reset() { queueMicrotask(() => this.options.callback('turnstile-fixture')); },
+      remove() {}
+    };`,
+  }));
+  await page.route('**/api/booking/config', route =>
+    route.fulfill({ json: { enabled: true, turnstileSiteKey } }));
   await page.route('**/api/booking/availability?*', route =>
     route.fulfill({ json: { available: true, nights: 2, total: 3520 } }));
 });
@@ -79,6 +90,16 @@ test('a quote with a different stay length cannot open payment', async ({ page }
   await page.goto(formUrl);
   await expect(page.getByText(/Availability could not be checked/)).toBeVisible();
   await expect(pay(page)).toHaveCount(0);
+});
+
+test('a failed verification script can be retried without changing the stay', async ({ page }) => {
+  await page.route('https://challenges.cloudflare.com/turnstile/v0/api.js*', route => route.abort(), { times: 1 });
+  await page.goto(formUrl);
+  await expect(page.getByText(/Verification could not load/)).toBeVisible();
+  await recheck(page).click();
+  await expect(page.getByLabel('Check-in')).toHaveValue(stay.checkIn);
+  await expect(pay(page)).toBeEnabled();
+  await expect(page.getByText(/Verification could not load/)).toHaveCount(0);
 });
 
 test('provider script failure occurs before a room is held', async ({ page }) => {
@@ -220,7 +241,8 @@ test('a lost verification response still reaches the one-time confirmation via s
   await expect(page.getByText('3 guests')).toBeVisible();
   await expect(page.getByText('₹3,520')).toBeVisible();
   await expect(page.getByRole('link', { name: 'View booking status' })).toHaveAttribute('href', statusUrl);
-  expect(booking.postDataJSON()).toEqual({ ...stay, expectedTotal: 3520, guestName: 'Test Guest', email: 'guest@example.org' });
+  expect(booking.postDataJSON()).toEqual({ ...stay, expectedTotal: 3520, guestName: 'Test Guest',
+    email: 'guest@example.org', challengeToken: 'turnstile-fixture' });
   expect(verification).toEqual({ reference, ...payment });
   expect(statusKey).toBeTruthy();
   expect(statusKey).toBe(booking.headers()['idempotency-key']);

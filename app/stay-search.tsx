@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { nextDay, parseDate, stayNights, todayInIndia } from "./dates";
+import { lastCheckIn, nextDay, parseDate, stayNights, todayInIndia } from "./dates";
 import { defaultGuests, guestCounts, guestLabel, parseGuestCount, type GuestCount } from "./guests";
 import { rooms } from "./hotel";
 import { Icon } from "./icons";
@@ -14,6 +14,7 @@ function Calendar({ from, until, arrival, departure, choose, close }: {
   from: string; until?: string; arrival: string; departure: string; choose: (date: string) => void; close: () => void;
 }) {
   const value = until ? departure : arrival;
+  const maximum = until ?? lastCheckIn(from);
   const [month, setMonth] = useState(() => parseDate((value >= from ? value : from).slice(0, 7) + "-01")!);
   const year = month.getUTCFullYear();
   const index = month.getUTCMonth();
@@ -30,7 +31,7 @@ function Calendar({ from, until, arrival, departure, choose, close }: {
         <button type="button" disabled={prefix <= from.slice(0, 7)} aria-label="Previous month"
           onClick={() => setMonth(new Date(Date.UTC(year, index - 1, 1)))}><Icon name="left" size={18}/></button>
         <strong aria-live="polite">{heading.format(month)}</strong>
-        <button type="button" disabled={!!until && prefix >= until.slice(0, 7)} aria-label="Next month"
+        <button type="button" disabled={prefix >= maximum.slice(0, 7)} aria-label="Next month"
           onClick={() => setMonth(new Date(Date.UTC(year, index + 1, 1)))}><Icon name="right" size={18}/></button>
       </div>
       <div className="days">
@@ -39,7 +40,7 @@ function Calendar({ from, until, arrival, departure, choose, close }: {
         {Array.from({length: days}, (_, i) => {
           const date = prefix + "-" + String(i + 1).padStart(2, "0");
           return (
-            <button key={date} type="button" disabled={date < from || (!!until && date > until)}
+            <button key={date} type="button" disabled={date < from || date > maximum}
               aria-pressed={date === arrival || date === departure} aria-label={display.format(parseDate(date)!)}
               aria-description={date === arrival ? "Check-in" : date === departure ? "Check-out" : undefined}
               onClick={() => choose(date)}>{i + 1}</button>
