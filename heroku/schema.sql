@@ -63,6 +63,9 @@ CREATE INDEX IF NOT EXISTS bookings_unpaid_active_ix ON rexon.bookings (status, 
 CREATE INDEX IF NOT EXISTS bookings_created_ix ON rexon.bookings (created_at);
 CREATE INDEX IF NOT EXISTS bookings_client_created_ix ON rexon.bookings (client_key, created_at);
 
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS awaiting_capture smallint CHECK (awaiting_capture IN (0, 1));
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)

@@ -207,6 +207,37 @@ test('public status checks share a persistent payment lookup cooldown', async t 
   assert.equal(lookups.length, 2);
 });
 
+test('an expired order keeps its authorization until a fresh lookup shows failure', async t => {
+  const { start, status, payments, lookups, emails, quote } = fixture(t);
+  const { reference } = await (await start()).json();
+  await DB.prepare('UPDATE bookings SET hold_until = ?').bind(Math.floor(Date.now() / 1000) - 60).run();
+  assert.equal((await (await status(reference)).json()).status, 'expired');
+  payments.push({ ...capture, status: 'authorized', captured: false });
+  assert.equal((await (await start()).json()).code, 'check_booking');
+  assert.equal((await (await status(reference)).json()).status, 'payment_review');
+  assert.equal(lookups.length, 2);
+  assert.equal((await (await quote()).json()).available, true);
+
+  payments[0].status = 'failed';
+  await DB.prepare('UPDATE bookings SET payment_check_at = 0').run();
+  assert.equal((await (await status(reference)).json()).status, 'expired');
+  assert.equal((await (await status(reference)).json()).status, 'expired');
+  assert.equal(lookups.length, 3);
+  assert.equal(emails.length, 0);
+});
+
+test('a failed lookup on an expired hold stays unavailable throughout the cooldown', async t => {
+  const { start, status, provider, lookups } = fixture(t);
+  const { reference } = await (await start()).json();
+  await DB.prepare('UPDATE bookings SET hold_until = ?').bind(Math.floor(Date.now() / 1000) - 60).run();
+  assert.equal((await (await status(reference)).json()).status, 'expired');
+  await DB.prepare('UPDATE bookings SET payment_check_at = 0').run();
+  provider.lookup = () => new Response(null, { status: 503 });
+  assert.equal((await status(reference)).status, 503);
+  assert.equal((await status(reference)).status, 503);
+  assert.equal(lookups.length, 2);
+});
+
 for (const previous of ['empty', 'failed', 'authorized', 'captured', 'unreachable']) {
   test('checkout retry with a previous payment lookup of ' + previous, async t => {
     const { start, challenges, orders, emails, payments, provider } = fixture(t);

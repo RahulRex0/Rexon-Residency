@@ -53,11 +53,11 @@ interface Booking {
   payment_id: string | null;
   capture_reported_at: number | null;
   payment_check_at: number | null;
+  // Last unpaid lookup: authorized (1), no authorization (0), or unknown (null).
+  awaiting_capture: 0 | 1 | null;
   email_sent_at: number | null;
   guest_email_sent_at: number | null;
   review_email_sent_at: number | null;
-  // Transient lookup result. An authorisation is not a captured payment.
-  awaiting_capture?: boolean;
 }
 
 interface RazorpayOrder {
@@ -321,7 +321,6 @@ async function hmacValid(secret: string, raw: ArrayBuffer | Uint8Array, signatur
 async function refreshBooking(env: Env, booking: Booking, expectedPayment?: string): Promise<Booking> {
   if (booking.status === 'confirmed' || booking.status === 'cancelled') return booking;
   const now = Math.floor(Date.now() / 1000);
-  let awaitingCapture = false;
   if (booking.order_id) {
     const { items } = await provider<{ items: Payment[] }>(env, 'orders/' + booking.order_id + '/payments');
     if (!Array.isArray(items) || items.some(item => item.order_id !== booking.order_id)) {
@@ -341,34 +340,27 @@ async function refreshBooking(env: Env, booking: Booking, expectedPayment?: stri
       // An already released hold may now be occupied. Never promise a second guest that room.
       await env.DB.prepare(`
         UPDATE bookings SET status = CASE WHEN status = 'pending' AND ? = 1
-          THEN 'confirmed' ELSE 'payment_review' END, payment_id = ?
+          THEN 'confirmed' ELSE 'payment_review' END, payment_id = ?, awaiting_capture = NULL
         WHERE reference = ? AND order_id = ? AND status IN ('pending','expired','payment_review')
       `).bind(exact ? 1 : 0, paid.id, booking.reference, booking.order_id).run();
-    } else if (!paid && booking.status === 'pending') {
-      awaitingCapture = items.some(item => item.status === 'authorized');
-      if (booking.hold_until <= now && !awaitingCapture && !expectedPayment) {
-        // A signed capture may arrive while this lookup is still in flight.
-        // Never release that room based on an earlier, empty payment list.
-        await env.DB.prepare(`
-          UPDATE bookings SET status = CASE WHEN capture_reported_at IS NULL THEN 'expired' ELSE status END,
-            payment_check_at = ? WHERE reference = ? AND status = 'pending'
-        `).bind(now, booking.reference).run();
-      } else {
-        await env.DB.prepare('UPDATE bookings SET payment_check_at = ? WHERE reference = ?')
-          .bind(now, booking.reference).run();
-      }
-    } else if (booking.status === 'expired') {
-      awaitingCapture = items.some(item => item.status === 'authorized');
-      await env.DB.prepare("UPDATE bookings SET payment_check_at = ? WHERE reference = ? AND status = 'expired'")
-        .bind(now, booking.reference).run();
+    } else if (!paid && (booking.status === 'pending' || booking.status === 'expired')) {
+      const authorized = items.some(item => item.status === 'authorized');
+      const release = booking.hold_until <= now && !authorized && !expectedPayment;
+      // Cache the result with its timestamp. An authorization on a released hold
+      // changes what the guest sees, without reserving the room again.
+      // A signed capture may arrive in flight, so check it in the same write.
+      await env.DB.prepare(`
+        UPDATE bookings SET payment_check_at = ?, awaiting_capture = ?,
+          status = CASE WHEN ? = 1 AND capture_reported_at IS NULL THEN 'expired' ELSE status END
+        WHERE reference = ? AND status IN ('pending', 'expired')
+      `).bind(now, authorized ? 1 : 0, release ? 1 : 0, booking.reference).run();
     }
   } else if (booking.hold_until <= now) {
     await env.DB.prepare(
       "UPDATE bookings SET status = 'expired' WHERE reference = ? AND status = 'pending' AND order_id IS NULL AND link_id IS NULL"
     ).bind(booking.reference).run();
   }
-  const current = (await getBooking(env, booking.reference)) ?? booking;
-  return awaitingCapture ? { ...current, awaiting_capture: true } : current;
+  return (await getBooking(env, booking.reference)) ?? booking;
 }
 
 // Recover even if the guest closes the browser or a webhook is delayed.
@@ -398,7 +390,7 @@ export async function reconcileBookings(env: Env) {
       // Rotate failed lookups to the back of the batch. Otherwise the same
       // twelve unavailable orders can prevent any newer payments being seen.
       await env.DB.prepare(`
-        UPDATE bookings SET payment_check_at = ?
+        UPDATE bookings SET payment_check_at = ?, awaiting_capture = NULLIF(awaiting_capture, 0)
         WHERE reference = ? AND status IN ('pending', 'expired')
           AND COALESCE(payment_check_at, 0) < ? AND COALESCE(capture_reported_at, 0) < ?
       `).bind(now, booking.reference, now, now).run();
@@ -739,8 +731,10 @@ async function refreshPublicStatus(env: Env, booking: Booking) {
   const now = Math.floor(Date.now() / 1000);
   if (booking.payment_check_at != null &&
       booking.payment_check_at > now - paymentRefreshSeconds) return booking;
+  // A lookup in progress or a provider outage cannot prove the order is unpaid.
+  // Keep a known authorization until a successful lookup resolves it.
   const claim = await env.DB.prepare(`
-    UPDATE bookings SET payment_check_at = ?
+    UPDATE bookings SET payment_check_at = ?, awaiting_capture = NULLIF(awaiting_capture, 0)
     WHERE reference = ? AND order_id = ? AND status IN ('pending', 'expired')
       AND COALESCE(payment_check_at, 0) <= ?
   `).bind(now, booking.reference, booking.order_id, now - paymentRefreshSeconds).run();
@@ -755,12 +749,12 @@ async function bookingStatus(request: Request, url: URL, env: Env, ctx: Executio
   const recentlyExpired = booking.status === 'expired' && booking.order_id &&
     (booking.capture_reported_at != null || booking.hold_until >= Math.floor(Date.now() / 1000) - latePaymentWindow);
   if (paymentsConfigured(env) && (booking.status === 'pending' || recentlyExpired)) {
-    try {
-      booking = await refreshPublicStatus(env, booking);
-    } catch {
-      if (recentlyExpired) return error('We could not verify the last payment. Check again or call before paying again.', 503);
-      // Keep the previous status while the payment provider is unavailable.
+    const refreshed = await refreshPublicStatus(env, booking).catch(() => null);
+    if (recentlyExpired && (!refreshed || (refreshed.status === 'expired' &&
+        refreshed.capture_reported_at == null && refreshed.awaiting_capture == null))) {
+      return error('We could not verify the last payment. Check again or call before paying again.', 503);
     }
+    booking = refreshed ?? booking;
   }
   ctx.waitUntil(notifyBooking(env, booking));
   const status = booking.status === 'expired' && (booking.capture_reported_at != null || booking.awaiting_capture)
