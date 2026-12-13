@@ -279,10 +279,13 @@ async function unpaidHoldLimited(env: Env, stay: Stay, source: string, email: st
 }
 
 async function deleteAbandonedBookings(env: Env, now: number) {
+  // An expired hold can still have an authorization or an inconclusive lookup.
+  // Only retire orders known to be unpaid. Preserve older payment links.
   await env.DB.prepare(`
     DELETE FROM bookings WHERE reference IN (
       SELECT reference FROM bookings
       WHERE status = 'expired' AND hold_until < ? AND payment_id IS NULL AND capture_reported_at IS NULL
+        AND link_id IS NULL AND (order_id IS NULL OR awaiting_capture = 0)
       ORDER BY hold_until LIMIT 24
     )
   `).bind(now - abandonedBookingRetentionSeconds).run();
@@ -533,8 +536,9 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
       booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
   // A returning guest can get here before the webhook or the next timer
   // tick. Reuse an unpaid order only after checking its payment attempts.
-  if (booking.order_id && (booking.status === 'expired' ||
-      (booking.status === 'pending' && booking.hold_until > now && booking.capture_reported_at == null))) {
+  if ((booking.status === 'expired' && booking.order_id) ||
+      (booking.status === 'pending' && (booking.hold_until <= now ||
+        (booking.order_id && booking.capture_reported_at == null)))) {
     booking = await refreshBooking(env, booking);
   }
   if (booking.status === 'expired' && booking.capture_reported_at == null && !booking.awaiting_capture) {

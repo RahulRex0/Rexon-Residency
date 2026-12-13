@@ -566,7 +566,9 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.equal((await readBooking(reference)).status, 'pending');
     const retry = await request('bookings', 'POST', body, key);
     assert.equal((await retry.json()).code, 'check_booking');
-    assert.equal((await request('bookings', 'POST', body)).status, 429);
+    // The time-based quota has elapsed, but the signed capture still holds the last room.
+    assert.equal((await request('bookings', 'POST', body)).status, 409);
+    assert.equal((await availability(body)).available, false);
     assert.equal(messages.length, 0);
     payments.push(payment);
     assert.equal((await webhook('payment.captured')).status, 200);

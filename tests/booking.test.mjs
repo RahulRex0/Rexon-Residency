@@ -9,7 +9,7 @@ import worker, { reconcileBookings, retryBookingEmails } from '../dist/server/in
 
 const origin = 'https://hotel.example';
 const bookingYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format()) + 1;
-const stay = { room: 'ac', checkIn: `${bookingYear}-02-28`, checkOut: `${bookingYear}-03-01` };
+const stay = { room: 'ac', checkIn: `${bookingYear}-02-26`, checkOut: `${bookingYear}-02-28` };
 const guest = { ...stay, guestName: 'Test & Guest', email: 'Guest@example.org', guests: 3, expectedTotal: 3520 };
 const orderId = 'order_fixture';
 const capture = {
@@ -96,8 +96,27 @@ function fixture(t) {
     const signature = createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET).update(JSON.stringify(body)).digest('hex');
     return request('booking/webhook', body, { 'X-Razorpay-Signature': signature });
   }
-  return { env, challenges, emails, lookups, payments, orders, provider, start, quote, status, reportCapture };
+  const config = async () => (await request('booking/config')).json();
+  return { env, challenges, emails, lookups, payments, orders, provider, start, quote, status, reportCapture, config };
 }
+
+test('missing verification keys close new holds but leave payment recovery available', async t => {
+  const { env, config, start, status, orders, payments, reportCapture } = fixture(t);
+  assert.deepEqual(await config(), { enabled: true, turnstileSiteKey: env.TURNSTILE_SITE_KEY });
+  const { reference } = await (await start()).json();
+  for (const field of ['TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY']) {
+    const value = env[field];
+    delete env[field];
+    assert.deepEqual(await config(), { enabled: false });
+    assert.equal((await start(guest, randomUUID())).status, 503);
+    env[field] = value;
+  }
+  assert.equal(orders.length, 1);
+  delete env.TURNSTILE_SECRET_KEY;
+  payments.push(capture);
+  assert.equal((await reportCapture()).status, 200);
+  assert.equal((await (await status(reference)).json()).status, 'confirmed');
+});
 
 test('India midnight rolls the earliest allowed night over even on leap day', async t => {
   const { quote } = fixture(t);
@@ -177,16 +196,41 @@ test('a rejected bot challenge cannot create a hold or Razorpay order', async t 
   assert.equal((await DB.prepare('SELECT COUNT(*) AS total FROM bookings').first()).total, 0);
 });
 
-test('creating a hold removes abandoned expired guest data after retention', async t => {
+test('cleanup removes abandoned holds but keeps unresolved payments and legacy links', async t => {
   const { start } = fixture(t);
-  const oldReference = randomUUID();
-  await DB.prepare(`
-    INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guest_name, email,
-      amount_paise, status, hold_until, created_at)
-    VALUES (?, ?, 'ac', ?, ?, 'Old Guest', 'old@example.org', 352000, 'expired', 1, 1)
-  `).bind(oldReference, randomUUID(), stay.checkIn, stay.checkOut).run();
+  const rows = [
+    ['abandoned', null, null, null, null],
+    ['unpaid', 'order_unpaid', 0, null, null],
+    ['authorized', 'order_authorized', 1, null, null],
+    ['unknown', 'order_unknown', null, null, null],
+    ['reported', 'order_reported', 0, 1, null],
+    ['legacy', null, null, null, 'link_legacy'],
+  ];
+  for (const [ref, order, awaiting, reported, link] of rows) {
+    await DB.prepare(`
+      INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guest_name, email,
+        amount_paise, status, hold_until, created_at, order_id, awaiting_capture, capture_reported_at, link_id)
+      VALUES (?, ?, 'ac', ?, ?, 'Old Guest', 'old@example.org', 352000, 'expired', 1, 1, ?, ?, ?, ?)
+    `).bind(ref, randomUUID(), stay.checkIn, stay.checkOut, order, awaiting, reported, link).run();
+  }
   assert.equal((await start()).status, 201);
-  assert.equal(await DB.prepare('SELECT reference FROM bookings WHERE reference = ?').bind(oldReference).first(), null);
+  const retained = await DB.prepare("SELECT reference FROM bookings WHERE status = 'expired' ORDER BY reference").all();
+  assert.deepEqual(retained.results.map(row => row.reference), ['authorized', 'legacy', 'reported', 'unknown']);
+});
+
+test('retry after the deadline checks the original order before the timer runs', async t => {
+  const { start, lookups, challenges, orders, emails } = fixture(t);
+  const { reference } = await (await start()).json();
+  await DB.prepare('UPDATE bookings SET hold_until = ?').bind(Math.floor(Date.now() / 1000) - 60).run();
+  const retry = await start();
+  assert.equal(retry.status, 409);
+  const result = await retry.json();
+  assert.equal(result.code, 'checkout_expired');
+  assert.equal(result.reference, reference);
+  assert.equal(lookups.length, 1);
+  assert.equal(challenges.length, 1);
+  assert.equal(orders.length, 1);
+  assert.equal(emails.length, 0);
 });
 
 test('public status checks share a persistent payment lookup cooldown', async t => {
