@@ -342,8 +342,8 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     const summary = { reference, ...stay, guests: 2, status: 'confirmed', total: 3520 };
     const status = await (await request('booking/status?reference=' + reference)).json();
     for (const [key, value] of Object.entries(summary)) assert.equal(status[key], value);
-    const [record] = (await overview()).bookings;
-    assert.equal(record.reference, reference);
+    const record = (await overview()).bookings.find(item => item.reference === reference);
+    assert.ok(record, 'Expected this checkout in the staff overview');
     assert.equal(record.guests, 2);
     assert.equal(record.guestName, guest.guestName);
     assert.equal(record.email, guest.email);
@@ -502,7 +502,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
   });
 
   await t.test('an expired checkout is identified on retry and a late capture alerts only staff', async testCase => {
-    const { messages, orders, payment, webhook } = mockCheckout(testCase, 'Late', { status: 'failed', captured: false });
+    const { messages, orders, lookups, payment, webhook } = mockCheckout(testCase, 'Late', { status: 'failed', captured: false });
     const body = { ...guest, checkIn: '2098-08-11', checkOut: '2098-08-13' };
     const key = { 'Idempotency-Key': randomUUID() };
     const response = await request('bookings', 'POST', body, key);
@@ -524,7 +524,12 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     const retryWhileAuthorised = await request('bookings', 'POST', body, key);
     assert.equal(retryWhileAuthorised.status, 409);
     assert.equal((await retryWhileAuthorised.json()).code, 'check_booking');
-    assert.equal((await (await request('booking/status?reference=' + reference)).json()).status, 'payment_review');
+    const checked = lookups.length;
+    await assertStatusOnly(reference, undefined, 'payment_review');
+    await assertStatusOnly(reference, key, 'payment_review');
+    assert.equal(lookups.length, checked);
+    assert.equal((await readBooking(reference)).status, 'expired');
+    assert.equal((await availability(body)).available, true);
     assert.equal(messages.length, 0);
     Object.assign(payment, { status: 'captured', captured: true });
     assert.equal((await webhook('payment.captured')).status, 200);
