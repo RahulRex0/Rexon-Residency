@@ -49,6 +49,7 @@ interface Booking {
   order_started_at: number | null;
   payment_id: string | null;
   capture_reported_at: number | null;
+  payment_check_at: number | null;
   email_sent_at: number | null;
   guest_email_sent_at: number | null;
   review_email_sent_at: number | null;
@@ -95,6 +96,7 @@ const paymentId = /^pay_[a-z0-9]+$/i;
 const dayMs = 86400000;
 const holdSeconds = 20 * 60;
 const latePaymentWindow = 3 * 86400;
+const paymentRefreshSeconds = 40;
 const basicChallenge = 'Basic realm="Rexon Residency Staff", charset="UTF-8"';
 const credentialEncoder = new TextEncoder();
 
@@ -299,8 +301,8 @@ export async function reconcileBookings(env: Env) {
              WHEN hold_until >= ? THEN ? ELSE ? END)
     ORDER BY CASE WHEN status = 'pending' OR capture_reported_at IS NOT NULL THEN 0 ELSE 1 END,
       COALESCE(payment_check_at, 0), created_at LIMIT 12
-  `).bind(now - 40, now, now - latePaymentWindow, now - latePaymentWindow,
-    now - 600, now - 40, now - 3600, now - 900, now - 3600).all<Booking>();
+  `).bind(now - paymentRefreshSeconds, now, now - latePaymentWindow, now - latePaymentWindow,
+    now - 600, now - paymentRefreshSeconds, now - 3600, now - 900, now - 3600).all<Booking>();
   for (const booking of results) {
     try {
       const updated = await refreshBooking(env, booking);
@@ -616,6 +618,21 @@ function paidBooking(booking: Booking) {
     paymentId.test(booking.payment_id ?? '');
 }
 
+async function refreshPublicStatus(env: Env, booking: Booking) {
+  // Expiring an orderless hold does not contact Razorpay and needs no cooldown.
+  if (!booking.order_id) return refreshBooking(env, booking);
+  const now = Math.floor(Date.now() / 1000);
+  if (booking.payment_check_at != null &&
+      booking.payment_check_at > now - paymentRefreshSeconds) return booking;
+  const claim = await env.DB.prepare(`
+    UPDATE bookings SET payment_check_at = ?
+    WHERE reference = ? AND order_id = ? AND status IN ('pending', 'expired')
+      AND COALESCE(payment_check_at, 0) <= ?
+  `).bind(now, booking.reference, booking.order_id, now - paymentRefreshSeconds).run();
+  if (!claim.meta.changes) return (await getBooking(env, booking.reference)) ?? booking;
+  return refreshBooking(env, booking);
+}
+
 async function bookingStatus(request: Request, url: URL, env: Env, ctx: ExecutionContext) {
   const reference = url.searchParams.get('reference') || '';
   let booking = uuid.test(reference) ? await getBooking(env, reference) : null;
@@ -624,7 +641,7 @@ async function bookingStatus(request: Request, url: URL, env: Env, ctx: Executio
     (booking.capture_reported_at != null || booking.hold_until >= Math.floor(Date.now() / 1000) - latePaymentWindow);
   if (paymentsConfigured(env) && (booking.status === 'pending' || recentlyExpired)) {
     try {
-      booking = await refreshBooking(env, booking);
+      booking = await refreshPublicStatus(env, booking);
     } catch {
       if (recentlyExpired) return error('We could not verify the last payment. Check again or call before paying again.', 503);
       // Keep the previous status while the payment provider is unavailable.
