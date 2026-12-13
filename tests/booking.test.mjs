@@ -8,7 +8,8 @@ import { getPlatformProxy } from 'wrangler';
 import worker, { reconcileBookings, retryBookingEmails } from '../dist/server/index.js';
 
 const origin = 'https://hotel.example';
-const stay = { room: 'ac', checkIn: '2096-02-28', checkOut: '2096-03-01' };
+const bookingYear = Number(new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Asia/Kolkata' }).format()) + 1;
+const stay = { room: 'ac', checkIn: `${bookingYear}-02-28`, checkOut: `${bookingYear}-03-01` };
 const guest = { ...stay, guestName: 'Test & Guest', email: 'Guest@example.org', guests: 3, expectedTotal: 3520 };
 const orderId = 'order_fixture';
 const capture = {
@@ -38,19 +39,26 @@ function fixture(t) {
   const env = {
     DB, PUBLIC_SITE_ORIGIN: origin, BOOKING_ENABLED: 'true',
     RAZORPAY_KEY_ID: 'rzp_live_fixture', RAZORPAY_KEY_SECRET: 'dummy', RAZORPAY_WEBHOOK_SECRET: 'dummy-hook',
+    TURNSTILE_SITE_KEY: '1x00000000000000000000AA', TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
     RESEND_API_KEY: 'dummy', BOOKING_EMAIL_FROM: 'notify@example.org', BOOKING_NOTIFICATION_EMAIL: 'desk@example.org',
   };
   const key = randomUUID();
   const orders = [];
+  const challenges = [];
   const emails = [];
   const payments = [];
   const lookups = [];
   const unexpected = [];
   const provider = {
+    challenge: options => {
+      challenges.push(options.body.get('response'));
+      return Response.json({ success: true, hostname: 'hotel.example', action: 'booking' });
+    },
     lookup: () => Response.json({ items: payments }),
     send: () => Response.json({ id: 'accepted' }),
   };
   t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') return provider.challenge(options);
     if (url === 'https://api.razorpay.com/v1/orders' && options.method === 'POST') {
       const order = { ...JSON.parse(options.body), id: orderId, status: 'created' };
       orders.push(order);
@@ -73,12 +81,14 @@ function fixture(t) {
     const pending = [];
     const response = await worker.fetch(new Request(origin + '/api/' + path, {
       method: body ? 'POST' : 'GET', body: JSON.stringify(body),
-      headers: { origin, 'Content-Type': 'application/json', ...headers },
+      headers: { origin, 'Content-Type': 'application/json', 'CF-Connecting-IP': '203.0.113.10', ...headers },
     }), env, { waitUntil: task => pending.push(task) });
     await Promise.all(pending);
     return response;
   }
-  const start = (details = guest, id = key) => request('bookings', details, { 'Idempotency-Key': id });
+  const start = (details = guest, id = key, source = '203.0.113.10', challenge = 'turnstile-fixture') =>
+    request('bookings', { ...details, challengeToken: challenge },
+      { 'Idempotency-Key': id, 'CF-Connecting-IP': source });
   const quote = (dates = stay) => request('booking/availability?' + new URLSearchParams(dates));
   const status = reference => request('booking/status?reference=' + reference, undefined, { 'Idempotency-Key': key });
   function reportCapture() {
@@ -86,21 +96,23 @@ function fixture(t) {
     const signature = createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET).update(JSON.stringify(body)).digest('hex');
     return request('booking/webhook', body, { 'X-Razorpay-Signature': signature });
   }
-  return { env, emails, lookups, payments, orders, provider, start, quote, status, reportCapture };
+  return { env, challenges, emails, lookups, payments, orders, provider, start, quote, status, reportCapture };
 }
 
 test('India midnight rolls the earliest allowed night over even on leap day', async t => {
   const { quote } = fixture(t);
   const now = t.mock.method(Date, 'now', () => Date.parse('2096-02-28T18:29:59.999Z'));
-  assert.deepEqual(await (await quote()).json(), { available: true, nights: 2, total: 3520 });
+  const leapStay = { room: 'ac', checkIn: '2096-02-28', checkOut: '2096-03-01' };
+  assert.deepEqual(await (await quote(leapStay)).json(), { available: true, nights: 2, total: 3520 });
   now.mock.mockImplementation(() => Date.parse('2096-02-28T18:30:00Z'));
-  assert.equal((await quote()).status, 400);
-  assert.deepEqual(await (await quote({ ...stay, checkIn: '2096-02-29' })).json(),
+  assert.equal((await quote(leapStay)).status, 400);
+  assert.deepEqual(await (await quote({ ...leapStay, checkIn: '2096-02-29' })).json(),
     { available: true, nights: 1, total: 1760 });
 });
 
 test('non-AC annual rate covers 365 nights with no rounding or extra checkout day', async t => {
   const { quote } = fixture(t);
+  t.mock.method(Date, 'now', () => Date.parse('2095-12-31T18:29:59Z'));
   const year = { room: 'non-ac', checkIn: '2096-01-01', checkOut: '2096-12-31' };
   assert.deepEqual(await (await quote(year)).json(), { available: true, nights: 365, total: 459900 });
   assert.equal((await quote({ ...year, checkOut: '2097-01-01' })).status, 400);
@@ -109,7 +121,8 @@ test('non-AC annual rate covers 365 nights with no rounding or extra checkout da
 test('malformed stays and invalid guest details do not hold the last room', async t => {
   const { start, orders, quote } = fixture(t);
   for (const change of [
-    { room: 'suite' }, { checkIn: '2096-02-30' }, { checkIn: stay.checkOut }, { checkOut: '2096-2-29' },
+    { room: 'suite' }, { checkIn: `${bookingYear}-02-30` }, { checkIn: stay.checkOut },
+    { checkOut: `${bookingYear}-2-29` },
     { guestName: '   ' }, { guestName: 'x'.repeat(101) }, { email: 'bad..name@example.org' },
     { email: 'x'.repeat(65) + '@example.org' }, { email: 'a@example' },
   ]) assert.equal((await start({ ...guest, ...change })).status, 400, JSON.stringify(change));
@@ -121,9 +134,59 @@ test('malformed stays and invalid guest details do not hold the last room', asyn
 
 test('concurrent guests competing for the last room get just one order', async t => {
   const { start, orders } = fixture(t);
-  const results = await Promise.all(Array.from({ length: 6 }, () => start(guest, randomUUID())));
+  const results = await Promise.all(Array.from({ length: 6 }, (_, index) =>
+    start({ ...guest, email: `guest${index + 1}@example.org` }, randomUUID(), `203.0.113.${index + 1}`)));
   assert.deepEqual(results.map(res => res.status).sort(), [201, 409, 409, 409, 409, 409]);
   assert.equal(orders.length, 1);
+});
+
+test('rotated checkout identities cannot allocate another overlapping unpaid hold', async t => {
+  const { start, orders } = fixture(t);
+  assert.equal((await start()).status, 201);
+  const rotated = await start({ ...guest, guestName: 'Another Guest', email: 'another@example.org' }, randomUUID());
+  assert.equal(rotated.status, 429);
+  assert.equal(orders.length, 1);
+  const stored = await DB.prepare('SELECT client_key FROM bookings').first();
+  assert.match(stored.client_key, /^[0-9a-f]{64}$/);
+  assert.notEqual(stored.client_key, '203.0.113.10');
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS total FROM bookings').first()).total, 1);
+});
+
+test('new holds require an edge address, a client key and a bounded arrival', async t => {
+  const { start, orders } = fixture(t);
+  assert.equal((await start(guest, '')).status, 400);
+  assert.equal((await start(guest, randomUUID(), '')).status, 503);
+  const now = t.mock.method(Date, 'now', () => Date.parse('2096-01-01T00:00:00Z'));
+  const distant = { ...guest, checkIn: '2099-01-02', checkOut: '2099-01-04' };
+  assert.equal((await start(distant, randomUUID())).status, 400);
+  assert.equal(orders.length, 0);
+});
+
+test('a rejected bot challenge cannot create a hold or Razorpay order', async t => {
+  const { start, orders, provider } = fixture(t);
+  assert.equal((await start(guest, randomUUID(), '203.0.113.10', '')).status, 403);
+  for (const result of [
+    { success: false, hostname: 'hotel.example', action: 'booking' },
+    { success: true, hostname: 'attacker.example', action: 'booking' },
+    { success: true, hostname: 'hotel.example', action: 'other' },
+  ]) {
+    provider.challenge = () => Response.json(result);
+    assert.equal((await start(guest, randomUUID())).status, 403);
+  }
+  assert.equal(orders.length, 0);
+  assert.equal((await DB.prepare('SELECT COUNT(*) AS total FROM bookings').first()).total, 0);
+});
+
+test('creating a hold removes abandoned expired guest data after retention', async t => {
+  const { start } = fixture(t);
+  const oldReference = randomUUID();
+  await DB.prepare(`
+    INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guest_name, email,
+      amount_paise, status, hold_until, created_at)
+    VALUES (?, ?, 'ac', ?, ?, 'Old Guest', 'old@example.org', 352000, 'expired', 1, 1)
+  `).bind(oldReference, randomUUID(), stay.checkIn, stay.checkOut).run();
+  assert.equal((await start()).status, 201);
+  assert.equal(await DB.prepare('SELECT reference FROM bookings WHERE reference = ?').bind(oldReference).first(), null);
 });
 
 test('public status checks share a persistent payment lookup cooldown', async t => {
@@ -146,7 +209,7 @@ test('public status checks share a persistent payment lookup cooldown', async t 
 
 for (const previous of ['empty', 'failed', 'authorized', 'captured', 'unreachable']) {
   test('checkout retry with a previous payment lookup of ' + previous, async t => {
-    const { start, orders, emails, payments, provider } = fixture(t);
+    const { start, challenges, orders, emails, payments, provider } = fixture(t);
     const session = await (await start()).json();
     assert.equal(session.orderId, orderId);
     if (previous === 'unreachable') provider.lookup = () => { throw new Error('Lost connection'); };
@@ -165,6 +228,7 @@ for (const previous of ['empty', 'failed', 'authorized', 'captured', 'unreachabl
       assert.equal(details.code, 'check_booking');
       assert.equal(details.reference, session.reference);
     }
+    assert.deepEqual(challenges, ['turnstile-fixture']);
     assert.equal(emails.length, previous === 'captured' ? 2 : 0);
   });
 }

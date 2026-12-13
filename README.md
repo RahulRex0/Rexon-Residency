@@ -45,13 +45,14 @@ Checkout is off by default. For live booking, configure the following in the Wor
 | `PUBLIC_SITE_ORIGIN` | Public HTTPS origin used for the payment return URL |
 | `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET` | Activated Razorpay merchant API keys |
 | `RAZORPAY_WEBHOOK_SECRET` | Signing secret for Razorpay’s `/api/booking/webhook` endpoint |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile widget and server-verification keys for new holds |
 | `RESEND_API_KEY`, `BOOKING_EMAIL_FROM` | Email API key and verified sending address |
 | `BOOKING_NOTIFICATION_EMAIL` | Inbox for paid booking notices |
 | `BOOKING_ENABLED` | Set to `true` once the preceding values are ready |
 
 Set payment capture to automatic. Subscribe the Razorpay webhook at `/api/booking/webhook` to `payment.captured` and `order.paid`. Use a separate random webhook secret. Add date blocks for existing reservations before opening online checkout.
 
-The server holds one room for 20 minutes and calculates the INR amount in paise. A definitive rejection with an empty receipt lookup releases the unused hold. If the order request times out, the guest can retry using the same reference. Before reopening an existing order, the server checks for payments. An authorization or capture takes the guest to booking status. If the lookup fails, checkout stays closed until the payment can be checked. After an unpaid hold expires, the guest must check availability before starting a new payment.
+The server holds one room for 20 minutes and calculates the INR amount in paise. Public arrivals are limited to the next three years. Every new hold requires a server-verified, single-use Turnstile challenge and a client idempotency key, then is atomically limited by overlapping source, overlapping email, per-source hourly volume, global active holds, and global hourly and daily ceilings before a row or Razorpay order is created. The source address is HMAC-pseudonymized in the booking row. Abandoned expired rows without a reported payment are removed after 30 days in small batches. A definitive rejection with an empty receipt lookup releases the unused hold. If the order request times out, the guest can retry using the same reference without allocating another hold or completing another challenge. Before reopening an existing order, the server checks for payments. An authorization or capture takes the guest to booking status. If the lookup fails, checkout stays closed until the payment can be checked. After an unpaid hold expires, the guest must check availability before starting a new payment.
 
 The server verifies checkout and webhook signatures separately. Only a captured payment matching the stored order, currency and amount can confirm a reservation. The host checks pending orders every minute and continues checking expired orders at longer intervals for three days. A signed capture starts another round of checks if the payments API has yet to show the charge. Late captures for released rooms and payment discrepancies trigger a staff-only email. Verify the payment in Razorpay and check availability in the dashboard before assigning a room or arranging a refund.
 
@@ -61,7 +62,7 @@ On Heroku, set `REXON_BOOKING_NOTIFICATION_EMAIL` to the hotel Gmail address and
 
 Use `https://rexonresidency.company/booking-confirmed` for an exact-match purchase page rule. The checkout tab can open this page once after a verified capture. A 15-minute, path-scoped cookie allows the server to keep booking references out of the URL. Direct visitors go to `/book`. Refreshes during that window and links in confirmation emails use the regular booking status view. If the guest closes the tab or blocks browser storage, a successful reservation can still be recorded without a purchase page view. The page itself does not install a Google tag.
 
-- The homepage planner passes `room`, `checkIn`, `checkOut`, and `guests` to `/book`. The calendar uses Indian local time. Stays can be 1–365 nights.
+- The homepage planner passes `room`, `checkIn`, `checkOut`, and `guests` to `/book`. The calendar uses Indian local time. Stays can be 1–365 nights and public check-in can be up to three years ahead.
 - Booking links accept `guests=1`, `guests=2`, or `guests=3`. The planner defaults to two guests. The rate covers one room for any of these counts. Existing reservations without a recorded count keep that field empty.
 - When online booking is off or the service is unavailable, guests can edit their stay, see an estimated price, and call the hotel to confirm availability. When enabled, checkout requires a fresh quote from the Worker.
 - Guest-facing rates and contact details live in `app/hotel.ts`. Keep them aligned with the Worker’s authoritative rates in `worker/index.ts`.

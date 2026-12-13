@@ -11,6 +11,8 @@ interface Env {
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
   RAZORPAY_WEBHOOK_SECRET?: string;
+  TURNSTILE_SITE_KEY?: string;
+  TURNSTILE_SECRET_KEY?: string;
   BOOKING_NOTIFICATION_EMAIL?: string;
   sendBookingEmail?: (message: {
     to: string; subject: string; text: string; html: string; idempotencyKey: string;
@@ -33,6 +35,7 @@ interface Stay {
 interface Booking {
   reference: string;
   idempotency_key: string;
+  client_key: string | null;
   confirmation_token: string | null;
   confirmation_issued_at: number | null;
   confirmation_shown_at: number | null;
@@ -83,6 +86,12 @@ interface PaymentEvent {
   };
 }
 
+interface TurnstileResult {
+  success?: boolean;
+  hostname?: string;
+  action?: string;
+}
+
 type EmbeddedAsset = readonly [type: string, bytes: string, etag: string, inlineScripts: readonly string[]];
 declare const embeddedAssets: Record<string, EmbeddedAsset | undefined>;
 
@@ -95,6 +104,12 @@ const orderId = /^order_[a-z0-9]+$/i;
 const paymentId = /^pay_[a-z0-9]+$/i;
 const dayMs = 86400000;
 const holdSeconds = 20 * 60;
+const maxBookingLeadDays = 1095;
+const maxActiveUnpaidHolds = 24;
+const maxClientHourlyUnpaidHolds = 3;
+const maxHourlyUnpaidHolds = 48;
+const maxDailyUnpaidHolds = 96;
+const abandonedBookingRetentionSeconds = 30 * 86400;
 const latePaymentWindow = 3 * 86400;
 const paymentRefreshSeconds = 40;
 const basicChallenge = 'Basic realm="Rexon Residency Staff", charset="UTF-8"';
@@ -167,7 +182,8 @@ function paymentsConfigured(env: Env) {
 }
 
 function onlineEnabled(env: Env) {
-  return env.BOOKING_ENABLED === 'true' && paymentsConfigured(env) && emailEnabled(env);
+  return env.BOOKING_ENABLED === 'true' && paymentsConfigured(env) && emailEnabled(env) &&
+    Boolean(env.TURNSTILE_SITE_KEY && env.TURNSTILE_SECRET_KEY);
 }
 
 function calendarDay(value: unknown) {
@@ -191,6 +207,12 @@ function parseStay({ room, checkIn, checkOut }: Record<string, unknown>): Stay |
   return { room, checkIn, checkOut, nights, total: nights * product.rate, ...product };
 }
 
+function parsePublicStay(input: Record<string, unknown>): Stay | null {
+  const stay = parseStay(input);
+  if (!stay || calendarDay(stay.checkIn) - calendarDay(indiaToday()) > maxBookingLeadDays) return null;
+  return stay;
+}
+
 function inventory(env: Env, stay: Stay, query: string, trailing: unknown[] = [], units = 1) {
   return env.DB.prepare(openings + query).bind(
     stay.room, stay.checkIn, stay.checkOut, stay.capacity, units, ...trailing
@@ -199,6 +221,71 @@ function inventory(env: Env, stay: Stay, query: string, trailing: unknown[] = []
 
 function getBooking(env: Env, reference: string) {
   return env.DB.prepare('SELECT * FROM bookings WHERE reference = ?').bind(reference).first<Booking>();
+}
+
+function clientAddress(request: Request) {
+  // Cloudflare sets this header at the edge. The Heroku adapter discards any
+  // client-supplied copy and replaces it with the final proxy hop's address.
+  const address = request.headers.get('CF-Connecting-IP');
+  if (!address || address.length > 64 || address.trim() !== address ||
+      !/^[0-9a-f:.]+$/i.test(address) || (!address.includes('.') && !address.includes(':'))) return null;
+  return address.toLowerCase();
+}
+
+async function clientKey(address: string, env: Env) {
+  const key = await crypto.subtle.importKey(
+    'raw', credentialEncoder.encode(env.RAZORPAY_WEBHOOK_SECRET!), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']
+  );
+  const digest = await crypto.subtle.sign('HMAC', key, credentialEncoder.encode('booking-client\0' + address));
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function turnstileValid(env: Env, token: unknown, address: string, idempotency: string) {
+  if (typeof token !== 'string' || !token || token.length > 2048) return false;
+  const body = new FormData();
+  body.set('secret', env.TURNSTILE_SECRET_KEY!);
+  body.set('response', token);
+  body.set('remoteip', address);
+  body.set('idempotency_key', idempotency);
+  const response = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+    method: 'POST', body, redirect: 'error', signal: AbortSignal.timeout(8000),
+  });
+  if (!response.ok) throw new Error('Turnstile verification failed');
+  const result = await response.json<TurnstileResult>();
+  return result.success === true && result.action === 'booking' &&
+    result.hostname === new URL(publicSiteOrigin(env)!).hostname;
+}
+
+async function unpaidHoldLimited(env: Env, stay: Stay, source: string, email: string, now: number) {
+  const row = await env.DB.prepare(`
+    SELECT
+      EXISTS (SELECT 1 FROM bookings
+        WHERE status = 'pending' AND hold_until > ? AND check_in < ? AND check_out > ? AND client_key = ?)
+      OR EXISTS (SELECT 1 FROM bookings
+        WHERE status = 'pending' AND hold_until > ? AND check_in < ? AND check_out > ? AND email = ?)
+      OR (SELECT COUNT(*) FROM bookings WHERE status = 'pending' AND hold_until > ?) >= ?
+      OR (SELECT COUNT(*) FROM bookings WHERE client_key = ? AND created_at > ?) >= ?
+      OR (SELECT COUNT(*) FROM bookings WHERE created_at > ?) >= ?
+      OR (SELECT COUNT(*) FROM bookings WHERE created_at > ?) >= ? AS limited
+  `).bind(
+    now, stay.checkOut, stay.checkIn, source,
+    now, stay.checkOut, stay.checkIn, email,
+    now, maxActiveUnpaidHolds,
+    source, now - 3600, maxClientHourlyUnpaidHolds,
+    now - 3600, maxHourlyUnpaidHolds,
+    now - 86400, maxDailyUnpaidHolds,
+  ).first<{ limited: number | boolean }>();
+  return Boolean(row?.limited);
+}
+
+async function deleteAbandonedBookings(env: Env, now: number) {
+  await env.DB.prepare(`
+    DELETE FROM bookings WHERE reference IN (
+      SELECT reference FROM bookings
+      WHERE status = 'expired' AND hold_until < ? AND payment_id IS NULL AND capture_reported_at IS NULL
+      ORDER BY hold_until LIMIT 24
+    )
+  `).bind(now - abandonedBookingRetentionSeconds).run();
 }
 
 class OrderRejected extends Error {}
@@ -378,8 +465,8 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
     return error('Open the booking form on the Rexon Residency website.', 403);
   }
 
-  const idempotency = request.headers.get('Idempotency-Key') || crypto.randomUUID();
-  if (!uuid.test(idempotency)) return error('Refresh the booking form and try again.', 400);
+  const idempotency = request.headers.get('Idempotency-Key');
+  if (!idempotency || !uuid.test(idempotency)) return error('Refresh the booking form and try again.', 400);
   let input: Record<string, unknown> | null;
   try {
     const body = await request.text();
@@ -389,8 +476,9 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
     return error('Enter valid booking details.', 400);
   }
 
-  const stay = input && parseStay(input);
+  const stay = input && parsePublicStay(input);
   const guests = input?.guests;
+  const challengeToken = input?.challengeToken;
   const guestName = typeof input?.guestName === 'string' ? input.guestName.trim() : '';
   const email = typeof input?.email === 'string' ? input.email.trim().toLowerCase() : '';
   if (!stay) return error('Choose valid check-in and check-out dates for this room.', 400);
@@ -405,22 +493,49 @@ async function createBooking(request: Request, url: URL, env: Env, ctx: Executio
     return error('Enter your name and a valid email address.', 400);
   }
 
-  await releaseFinishedHolds(env, stay, ctx);
   const now = Math.floor(Date.now() / 1000);
+  const address = clientAddress(request);
+  if (!address) return error('Checkout is temporarily unavailable. Please call Rexon Residency.', 503);
+  const source = await clientKey(address, env);
   const lookup = () => env.DB.prepare('SELECT * FROM bookings WHERE idempotency_key = ?').bind(idempotency).first<Booking>();
   let booking = await lookup();
   if (!booking) {
+    if (await unpaidHoldLimited(env, stay, source, email, now)) {
+      return error('Please finish or wait for your current checkout before holding another room.', 429);
+    }
+    if (!await turnstileValid(env, challengeToken, address, idempotency)) {
+      return error('Complete the verification before starting checkout.', 403);
+    }
+    await releaseFinishedHolds(env, stay, ctx);
     await inventory(env, stay, `
-      INSERT INTO bookings (reference, idempotency_key, room, check_in, check_out, guests, guest_name, email, amount_paise,
-        status, hold_until, created_at)
-      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM slots WHERE available
+      INSERT INTO bookings (reference, idempotency_key, client_key, room, check_in, check_out, guests, guest_name, email,
+        amount_paise, status, hold_until, created_at)
+      SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ? FROM slots WHERE available
+        AND NOT EXISTS (SELECT 1 FROM bookings b, stay s
+          WHERE b.status = 'pending' AND b.hold_until > ? AND b.check_in < s.check_out AND b.check_out > s.check_in
+            AND b.client_key = ?)
+        AND NOT EXISTS (SELECT 1 FROM bookings b, stay s
+          WHERE b.status = 'pending' AND b.hold_until > ? AND b.check_in < s.check_out AND b.check_out > s.check_in
+            AND b.email = ?)
+        AND (SELECT COUNT(*) FROM bookings WHERE status = 'pending' AND hold_until > ?) < ?
+        AND (SELECT COUNT(*) FROM bookings WHERE client_key = ? AND created_at > ?) < ?
+        AND (SELECT COUNT(*) FROM bookings WHERE created_at > ?) < ?
+        AND (SELECT COUNT(*) FROM bookings WHERE created_at > ?) < ?
       ON CONFLICT(idempotency_key) DO NOTHING
-    `, [crypto.randomUUID(), idempotency, stay.room, stay.checkIn, stay.checkOut, guests ?? null, guestName, email,
-      stay.total * 100, now + holdSeconds, now]).run();
+    `, [crypto.randomUUID(), idempotency, source, stay.room, stay.checkIn, stay.checkOut, guests ?? null, guestName, email,
+      stay.total * 100, now + holdSeconds, now,
+      now, source, now, email, now, maxActiveUnpaidHolds,
+      source, now - 3600, maxClientHourlyUnpaidHolds,
+      now - 3600, maxHourlyUnpaidHolds, now - 86400, maxDailyUnpaidHolds]).run();
     booking = await lookup();
+    if (booking) ctx.waitUntil(deleteAbandonedBookings(env, now));
   }
 
-  if (!booking) return error('That room is unavailable for one or more of your dates.', 409);
+  if (!booking) {
+    return await unpaidHoldLimited(env, stay, source, email, now)
+      ? error('Please finish or wait for your current checkout before holding another room.', 429)
+      : error('That room is unavailable for one or more of your dates.', 409);
+  }
   if (booking.room !== stay.room || booking.check_in !== stay.checkIn || booking.check_out !== stay.checkOut ||
       booking.guests !== (guests ?? null) || booking.guest_name !== guestName || booking.email !== email ||
       booking.amount_paise !== stay.total * 100) return error('Refresh the form and try again.', 409);
@@ -933,8 +1048,9 @@ function serveAsset(request: Request, pathname: string, staffPage: boolean) {
   if (!asset) return new Response('Page not found', { status: 404 });
   const [type, encoded, signature, inlineScripts] = asset;
   const checkout = path === '/book' || path === '/book.html';
-  const scripts = ["script-src 'self'", ...inlineScripts, ...(checkout ? ['https://checkout.razorpay.com'] : [])].join(' ');
-  const paymentPolicy = checkout ? "; frame-src 'self' https://*.razorpay.com; connect-src 'self' https://*.razorpay.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.razorpay.com https://*.razorpaycdn.com" : '';
+  const scripts = ["script-src 'self'", ...inlineScripts,
+    ...(checkout ? ['https://checkout.razorpay.com', 'https://challenges.cloudflare.com'] : [])].join(' ');
+  const paymentPolicy = checkout ? "; frame-src 'self' https://*.razorpay.com https://challenges.cloudflare.com; connect-src 'self' https://*.razorpay.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.razorpay.com https://*.razorpaycdn.com" : '';
   const mapFrame = path === '/index.html' ? "; frame-src 'self' https://www.google.com/maps" : '';
   let cache = 'no-cache';
   if (staffPage) cache = 'private, no-store';
@@ -972,7 +1088,10 @@ export default {
       if (!path.startsWith('/api/')) {
         return ['GET', 'HEAD'].includes(method) ? serveAsset(request, path, staffPage) : error('Method not allowed.', 405);
       }
-      if (path === '/api/booking/config' && method === 'GET') return json({ enabled: onlineEnabled(env) });
+      if (path === '/api/booking/config' && method === 'GET') {
+        const enabled = onlineEnabled(env);
+        return json(enabled ? { enabled, turnstileSiteKey: env.TURNSTILE_SITE_KEY } : { enabled });
+      }
       if (path === '/api/booking/status' && method === 'GET' && env.DB) return await bookingStatus(request, url, env, ctx);
       if (path === '/api/booking/webhook' && method === 'POST') return await webhook(request, env, ctx);
       if (path === '/api/booking/verify' && method === 'POST' && paymentsConfigured(env)) {
@@ -984,7 +1103,7 @@ export default {
         if (counts.length > 1 || (counts.length === 1 && !/^[1-3]$/.test(counts[0]))) {
           return error('Choose 1 to 3 guests per room.', 400);
         }
-        const stay = parseStay(Object.fromEntries(url.searchParams));
+        const stay = parsePublicStay(Object.fromEntries(url.searchParams));
         if (!stay) return error('Choose valid check-in and check-out dates for this room.', 400);
         await releaseFinishedHolds(env, stay, ctx);
         const row = await inventory(env, stay, 'SELECT available FROM slots').first<{ available: number }>();

@@ -17,9 +17,14 @@ export function parseDate(value: unknown) {
 }
 
 export function nextDay(value: string) {
+  return addDays(value, 1);
+}
+
+export function addDays(value: string, days: number) {
   const date = parseDate(value);
-  if (!date || value === '9999-12-31') return '';
-  date.setUTCDate(date.getUTCDate() + 1);
+  if (!date || !Number.isSafeInteger(days)) return '';
+  date.setUTCDate(date.getUTCDate() + days);
+  if (date.getUTCFullYear() > 9999) return '';
   return date.toISOString().slice(0, 10);
 }
 
