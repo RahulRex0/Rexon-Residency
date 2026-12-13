@@ -44,6 +44,7 @@ function fixture(t) {
   const orders = [];
   const emails = [];
   const payments = [];
+  const lookups = [];
   const unexpected = [];
   const provider = {
     lookup: () => Response.json({ items: payments }),
@@ -55,7 +56,10 @@ function fixture(t) {
       orders.push(order);
       return Response.json(order);
     }
-    if (url === 'https://api.razorpay.com/v1/orders/' + orderId + '/payments') return provider.lookup();
+    if (url === 'https://api.razorpay.com/v1/orders/' + orderId + '/payments') {
+      lookups.push(url);
+      return provider.lookup();
+    }
     if (url === 'https://api.resend.com/emails') {
       const email = { ...JSON.parse(options.body), key: options.headers['Idempotency-Key'] };
       emails.push(email);
@@ -82,7 +86,7 @@ function fixture(t) {
     const signature = createHmac('sha256', env.RAZORPAY_WEBHOOK_SECRET).update(JSON.stringify(body)).digest('hex');
     return request('booking/webhook', body, { 'X-Razorpay-Signature': signature });
   }
-  return { env, emails, payments, orders, provider, start, quote, status, reportCapture };
+  return { env, emails, lookups, payments, orders, provider, start, quote, status, reportCapture };
 }
 
 test('India midnight rolls the earliest allowed night over even on leap day', async t => {
@@ -120,6 +124,24 @@ test('concurrent guests competing for the last room get just one order', async t
   const results = await Promise.all(Array.from({ length: 6 }, () => start(guest, randomUUID())));
   assert.deepEqual(results.map(res => res.status).sort(), [201, 409, 409, 409, 409, 409]);
   assert.equal(orders.length, 1);
+});
+
+test('public status checks share a persistent payment lookup cooldown', async t => {
+  const { start, status, payments, lookups } = fixture(t);
+  const { reference } = await (await start()).json();
+  const responses = await Promise.all(Array.from({ length: 6 }, () => status(reference)));
+  assert.deepEqual(await Promise.all(responses.map(response => response.json())),
+    Array(6).fill(null).map(() => ({
+      reference, status: 'pending', room: 'ac', guests: 3,
+      checkIn: stay.checkIn, checkOut: stay.checkOut, total: 3520,
+    })));
+  assert.equal(lookups.length, 1);
+  payments.push(capture);
+  assert.equal((await (await status(reference)).json()).status, 'pending');
+  assert.equal(lookups.length, 1);
+  await DB.prepare('UPDATE bookings SET payment_check_at = 0 WHERE reference = ?').bind(reference).run();
+  assert.equal((await (await status(reference)).json()).status, 'confirmed');
+  assert.equal(lookups.length, 2);
 });
 
 for (const previous of ['empty', 'failed', 'authorized', 'captured', 'unreachable']) {

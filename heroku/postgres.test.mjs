@@ -85,6 +85,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
 
   function mockCheckout(testCase, suffix, paymentFields = {}) {
     const orders = [];
+    const lookups = [];
     const messages = [];
     const unexpected = [];
     const orderId = 'order_test' + suffix;
@@ -101,6 +102,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
         return Response.json(order);
       }
       if (url === 'https://api.razorpay.com/v1/orders/' + orderId + '/payments') {
+        lookups.push(url);
         return Response.json({ items: payments });
       }
       unexpected.push(url);
@@ -121,7 +123,7 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
       const signature = valid ? hmac(env.RAZORPAY_WEBHOOK_SECRET, JSON.stringify(body)) : '0'.repeat(64);
       return request('booking/webhook', 'POST', body, { 'X-Razorpay-Signature': signature });
     }
-    return { orders, orderId, payment, payments, messages, verify, webhook };
+    return { orders, lookups, orderId, payment, payments, messages, verify, webhook };
   }
 
   await t.test('invalid room counts leave both capacities unchanged', async () => {
@@ -273,6 +275,25 @@ test('Rexon Worker with an isolated PostgreSQL database', async t => {
     assert.deepEqual(messages.map(mail => mail.to).sort(), [guest.email, env.BOOKING_NOTIFICATION_EMAIL].sort());
     const { rows } = await pool.query("SELECT status FROM rexon.bookings WHERE order_id = $1", [target]);
     assert.equal(rows[0].status, 'confirmed');
+  });
+
+  await t.test('public status atomically shares its cooldown through PostgreSQL', async testCase => {
+    const { lookups, payment, payments } = mockCheckout(testCase, 'StatusCooldown');
+    payments.length = 0;
+    const dates = { ...guest, checkIn: '2098-02-11', checkOut: '2098-02-13' };
+    const response = await request('bookings', 'POST', dates, { 'Idempotency-Key': randomUUID() });
+    assert.equal(response.status, 201);
+    const { reference } = await response.json();
+    const statuses = await Promise.all(Array.from({ length: 6 }, async () =>
+      (await bookingStatus(reference)).json()));
+    assert.deepEqual(statuses.map(status => status.status), Array(6).fill('pending'));
+    assert.equal(lookups.length, 1);
+    payments.push(payment);
+    assert.equal((await (await bookingStatus(reference)).json()).status, 'pending');
+    assert.equal(lookups.length, 1);
+    await pool.query('UPDATE rexon.bookings SET payment_check_at = 0 WHERE reference = $1', [reference]);
+    assert.equal((await (await bookingStatus(reference)).json()).status, 'confirmed');
+    assert.equal(lookups.length, 2);
   });
 
   await t.test('one order per hold, verified capture and separate guest and hotel confirmations', async testCase => {
