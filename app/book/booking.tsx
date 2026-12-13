@@ -30,7 +30,7 @@ const displayDate = new Intl.DateTimeFormat('en-IN', {
 const stayDates = new Intl.DateTimeFormat('en-IN', {
   day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
 });
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 type Payment = {
   razorpay_payment_id: string;
@@ -211,6 +211,9 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
     if (datesChanged && nextStay.checkIn >= minimum && stayNights(nextStay.checkIn, nextStay.checkOut)) {
       url.searchParams.set('checkIn', nextStay.checkIn);
       url.searchParams.set('checkOut', nextStay.checkOut);
+    } else if (datesChanged) {
+      url.searchParams.delete('checkIn');
+      url.searchParams.delete('checkOut');
     }
     if (url.href !== window.location.href) window.history.replaceState(window.history.state, '', url);
     if (nextStay.guests !== stay.guests && (quote || checking)) void checkAvailability(nextStay);
@@ -243,7 +246,8 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
         });
         return;
       }
-      if (result.available !== true || !positiveInteger(result.nights) || !positiveInteger(result.total)) {
+      if (result.available !== true || !positiveInteger(result.nights) || !positiveInteger(result.total) ||
+          result.nights !== stayNights(requestedStay.checkIn, requestedStay.checkOut)) {
         throw new Error(fallback);
       }
       setAvailability({
@@ -361,6 +365,11 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           setAvailability({ kind: 'idle' });
           setCheckoutError('Razorpay couldn’t start checkout. Check availability again to retry or call us to book.');
         } else {
+          // A changed rate or sold-out room invalidates this quote. Keep any
+          // existing checkout key in case the same stay becomes available again.
+          if (error instanceof ApiError && error.status === 409 && !error.data.code) {
+            setAvailability({ kind: 'idle' });
+          }
           setCheckoutError(errorMessage(error, fallback));
         }
         setSubmitting(null);
@@ -517,7 +526,7 @@ function BookingForm({ initialStay, online, autoCheck, adjusted }: BookingOption
           <dl className="booking-breakdown">
             {nights > 0 && <div><dt>Dates</dt><dd>{stayDates.formatRange(parseDate(stay.checkIn)!, parseDate(stay.checkOut)!)}</dd></div>}
             {stay.guests && <div><dt>Occupancy</dt><dd aria-live="polite">{guestLabel(stay.guests)}</dd></div>}
-            <div><dt>Nightly rate<small className="tax-note">Taxes included</small></dt><dd>{currency.format(selected.rate)}</dd></div>
+            <div><dt>Nightly rate<small className="tax-note">Taxes included</small></dt><dd>{currency.format(quote ? quote.total / quote.nights : selected.rate)}</dd></div>
             {quote && (
               <>
                 <div><dt>Nights</dt><dd>{quote.nights}</dd></div>
@@ -587,9 +596,8 @@ function StatusCard({ reference }: { reference: string }) {
         const key = checkoutKey(reference);
         const result = await api('/api/booking/status?' + query, fallback, controller,
           key ? { headers: { 'Idempotency-Key': key } } : undefined);
-        const checkIn = parseDate(result.checkIn);
-        const checkOut = parseDate(result.checkOut);
-        if (!isStatus(result.status) || !isRoom(result.room) || !checkIn || !checkOut || checkOut <= checkIn ||
+        if (!isStatus(result.status) || !isRoom(result.room) ||
+            typeof result.checkIn !== 'string' || typeof result.checkOut !== 'string' || !stayNights(result.checkIn, result.checkOut) ||
             !positiveInteger(result.total) || typeof result.reference !== 'string' ||
             result.reference.toLowerCase() !== reference.toLowerCase()) {
           throw new Error(fallback);
@@ -604,7 +612,7 @@ function StatusCard({ reference }: { reference: string }) {
         }
         setBooking({
           status: result.status, room: result.room, guests: parseGuestCount(result.guests),
-          checkIn, checkOut, total: result.total, reference: result.reference,
+          checkIn: parseDate(result.checkIn)!, checkOut: parseDate(result.checkOut)!, total: result.total, reference: result.reference,
         });
         setError('');
         if (result.status === 'pending' && retries < 5) {
@@ -686,8 +694,8 @@ export default function Booking() {
 
   useEffect(() => {
     const query = new URLSearchParams(window.location.search);
-    const reference = query.get('reference');
-    if (reference !== null) {
+    const reference = query.get('reference')?.toLowerCase();
+    if (reference !== undefined) {
       document.title = 'Booking status · Rexon Residency';
       if (uuid.test(reference)) reserveReference(reference);
       setView({ kind: 'status', reference });
