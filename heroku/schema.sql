@@ -54,6 +54,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS bookings_confirmation_ix ON rexon.bookings(con
 ALTER TABLE rexon.bookings
   ADD COLUMN IF NOT EXISTS guests smallint CHECK (guests IN (1, 2, 3));
 
+ALTER TABLE rexon.bookings
+  ADD COLUMN IF NOT EXISTS awaiting_capture smallint CHECK (awaiting_capture IN (0, 1));
+
 CREATE TABLE IF NOT EXISTS rexon.room_capacity (
   room text PRIMARY KEY CHECK (room IN ('ac', 'non-ac')),
   capacity bigint NOT NULL CHECK (capacity BETWEEN 0 AND 9007199254740991)
